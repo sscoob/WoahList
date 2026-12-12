@@ -58,13 +58,21 @@ export function Poster(props: { src?: string; title: string; kind: Kind; class?:
         />
       )}
       {state !== "ok" && (
-        <div class="poster-fallback">
+        <div class="poster-fallback" style={{ "--ph": `${hue(props.title)}` }}>
+          <b class="poster-letter">{[...props.title.trim()][0]?.toUpperCase() ?? "?"}</b>
           <KindIcon kind={props.kind} size={22} />
           <span>{props.title}</span>
         </div>
       )}
     </div>
   );
+}
+
+/** A stable warm tint per title, so placeholder posters don't all look the same. */
+function hue(title: string) {
+  let h = 0;
+  for (const c of title) h = (h * 31 + c.charCodeAt(0)) % 360;
+  return 20 + (h % 40);
 }
 
 export function RatingChip({ value, count, size = "md" }: { value: number | null; count?: number; size?: "sm" | "md" | "lg" }) {
