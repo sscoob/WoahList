@@ -1,8 +1,10 @@
 import { Component, type ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Menu, PanelRight, Plus, ScreenShare, ScreenShareOff, Search, UserPlus, Sparkles, WifiOff, X } from "lucide-preact";
-import { app, dismissToast, openModal, useApp, type Toast } from "../core/store";
+import { app, dismissToast, openModal, useApp, type Channel, type Toast } from "../core/store";
+import { go } from "../core/engine";
 import { applyUpdate } from "../core/update";
+import { isLink } from "../core/search";
 import { STATUS_INFO, type Status } from "../core/model";
 import { sfx } from "../core/sfx";
 import { Rail } from "./Rail";
@@ -10,11 +12,11 @@ import { Sidebar, CHANNEL_ICON, channelLabel } from "./Sidebar";
 import { Board } from "./Board";
 import { ActivityFeed, People, Sites } from "./Views";
 import { ModalHost } from "./Dialogs";
-import { MiniPlayer, StreamStage } from "./Stream";
+import { MiniPlayer, StreamStage, useLives } from "./Stream";
 import { canStream, stopStream } from "../core/stream";
 import { Onboarding } from "./Onboarding";
 import { Logo } from "./Logo";
-import { Empty, TooltipHost, cx, tip } from "./common";
+import { Empty, TooltipHost, clearTip, cx, tip } from "./common";
 
 export function App() {
   const boot = useApp((s) => s.boot);
@@ -56,6 +58,8 @@ const CHANNEL_HINT: Record<string, string> = {
   people: "Who's in this list, and who's around right now.",
 };
 
+const KEY_CHANNELS: Channel[] = ["next", "watching", "backlog", "done", "live", "sites", "activity", "people"];
+
 function Shell() {
   const tag = useApp((s) => s.active);
   const view = useApp((s) => (s.active ? s.views[s.active] : undefined));
@@ -67,32 +71,100 @@ function Shell() {
   const [filter, setFilter] = useState("");
   const [filterOpen, setFilterOpen] = useState(false);
   const filterRef = useRef<HTMLInputElement>(null);
+  const edgeSwipe = useRef<{ x: number; y: number; opening: boolean } | null>(null);
   useNotifySound();
 
   useEffect(() => {
     setFilter("");
     setFilterOpen(false);
+    clearTip();
   }, [channel, tag]);
 
-  // Keyboard: "/" or Ctrl+K = add, Ctrl+F = filter.
+  // Keyboard shortcuts + paste-a-link anywhere.
   useEffect(() => {
+    const isTyping = (el: EventTarget | null) => {
+      const h = el as HTMLElement | null;
+      return !!h && (/^(INPUT|TEXTAREA|SELECT)$/.test(h.tagName) || h.isContentEditable);
+    };
     const onKey = (e: KeyboardEvent) => {
       const s = app.get();
+      if (e.key === "Escape" && !s.modal && s.drawer) {
+        e.preventDefault();
+        app.set({ drawer: false });
+        return;
+      }
       if (s.modal || !s.active) return;
-      const typing = /^(INPUT|TEXTAREA|SELECT)$/.test((e.target as HTMLElement)?.tagName) || (e.target as HTMLElement)?.isContentEditable;
-      if ((e.key === "k" && (e.ctrlKey || e.metaKey)) || (e.key === "/" && !typing)) {
+      const typing = isTyping(e.target);
+      const k = e.key.toLowerCase();
+      const mod = e.ctrlKey || e.metaKey;
+      if ((k === "k" && mod && !e.shiftKey && !e.altKey) || (e.key === "/" && !typing && !mod && !e.altKey)) {
         e.preventDefault();
         sfx.open();
         openModal({ type: "add" });
-      } else if (e.key === "f" && (e.ctrlKey || e.metaKey) && isStatus(s.channel)) {
+      } else if (k === "f" && mod && !e.shiftKey && !e.altKey && isStatus(s.channel)) {
         e.preventDefault();
         setFilterOpen(true);
         setTimeout(() => filterRef.current?.focus(), 0);
+      } else if (!typing && !mod && !e.altKey) {
+        if (e.key === "?") {
+          e.preventDefault();
+          sfx.open();
+          openModal({ type: "shortcuts" });
+        } else if (e.key >= "1" && e.key <= "8") {
+          const nextCh = KEY_CHANNELS[Number(e.key) - 1];
+          if (nextCh && nextCh !== s.channel) {
+            e.preventDefault();
+            sfx.tap();
+            go(s.active, nextCh);
+          }
+        } else if ((e.key === "[" || e.key === "]") && s.order.length > 1) {
+          const i = s.order.indexOf(s.active);
+          if (i >= 0) {
+            e.preventDefault();
+            const nextTag = s.order[(i + (e.key === "]" ? 1 : -1) + s.order.length) % s.order.length];
+            sfx.tap();
+            go(nextTag, s.channel);
+          }
+        }
+      }
+    };
+    const onPaste = (e: ClipboardEvent) => {
+      const s = app.get();
+      if (s.modal || !s.active || isTyping(e.target)) return;
+      const text = e.clipboardData?.getData("text/plain")?.trim() ?? "";
+      if (text && isLink(text)) {
+        e.preventDefault();
+        sfx.open();
+        openModal({ type: "add", query: text.slice(0, 500) });
       }
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("paste", onPaste);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("paste", onPaste);
+    };
   }, []);
+
+  // Edge swipe to open/close the mobile drawer smoothly.
+  const onTouchStart = (e: TouchEvent) => {
+    if (window.innerWidth > 860 || e.touches.length !== 1 || app.get().modal) return;
+    const t = e.touches[0];
+    if (!drawer && t.clientX < 28) edgeSwipe.current = { x: t.clientX, y: t.clientY, opening: true };
+    else if (drawer) edgeSwipe.current = { x: t.clientX, y: t.clientY, opening: false };
+    else edgeSwipe.current = null;
+  };
+  const onTouchEnd = (e: TouchEvent) => {
+    const sw = edgeSwipe.current;
+    edgeSwipe.current = null;
+    if (!sw || !e.changedTouches.length) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - sw.x;
+    const dy = Math.abs(t.clientY - sw.y);
+    if (Math.abs(dx) < 55 || Math.abs(dx) < dy * 1.4) return;
+    if (sw.opening && dx > 55) app.set({ drawer: true });
+    else if (!sw.opening && dx < -55) app.set({ drawer: false });
+  };
 
   if (!tag || !view) {
     return (
@@ -144,7 +216,7 @@ function Shell() {
   const P = primary.icon;
 
   return (
-    <div class={cx("app", drawer && "drawer-open", membersOpen && "members-open")}>
+    <div class={cx("app", drawer && "drawer-open", membersOpen && "members-open")} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
       <nav class="nav">
         <Rail />
         <Sidebar />
@@ -180,10 +252,18 @@ function Shell() {
                 <button
                   class="icon-btn"
                   {...tip(filter ? "Clear filter" : "Filter (Ctrl+F)", "bottom")}
+                  onMouseDown={(e) => e.preventDefault()}
                   onClick={() => {
-                    if (filter) setFilter("");
-                    setFilterOpen(!filterOpen || !!filter);
-                    setTimeout(() => filterRef.current?.focus(), 0);
+                    if (filter) {
+                      setFilter("");
+                      filterRef.current?.focus();
+                    } else if (filterOpen) {
+                      setFilterOpen(false);
+                      filterRef.current?.blur();
+                    } else {
+                      setFilterOpen(true);
+                      setTimeout(() => filterRef.current?.focus(), 0);
+                    }
                   }}
                 >
                   {filter ? <X size={18} /> : <Search size={18} />}
@@ -221,7 +301,7 @@ function Shell() {
           ) : channel === "sites" ? (
             <Sites tag={tag} view={view} />
           ) : channel === "activity" ? (
-            <ActivityFeed view={view} />
+            <ActivityFeed tag={tag} view={view} />
           ) : (
             <People tag={tag} view={view} />
           )}
@@ -237,6 +317,7 @@ function Shell() {
         >
           <P size={26} />
         </button>
+        <MobileNav tag={tag} channel={channel} />
       </main>
       {membersOpen && channel !== "people" && !(channel === "live" && watchingHere) && (
         <aside class="members only-wide">
@@ -271,16 +352,56 @@ function isStatus(ch: string): ch is Status {
   return ch === "next" || ch === "watching" || ch === "backlog" || ch === "done";
 }
 
+const MOBILE_TABS: { ch: Channel; label: string }[] = [
+  { ch: "next", label: "Next" },
+  { ch: "watching", label: "Watching" },
+  { ch: "backlog", label: "Later" },
+  { ch: "done", label: "Finished" },
+  { ch: "live", label: "Live" },
+];
+
+function MobileNav({ tag, channel }: { tag: string; channel: Channel }) {
+  const lives = useLives(tag);
+  const myLive = useApp((s) => !!s.stream && s.stream.tag === tag);
+  const anyLive = myLive || lives.length > 0;
+  return (
+    <nav class="bnav" aria-label="Quick channels">
+      {MOBILE_TABS.map((t) => {
+        const I = CHANNEL_ICON[t.ch];
+        const on = channel === t.ch;
+        return (
+          <button
+            key={t.ch}
+            class={cx("bnav-btn", on && "is-active")}
+            aria-current={on ? "page" : undefined}
+            onClick={() => {
+              if (!on) sfx.tap();
+              go(tag, t.ch);
+            }}
+          >
+            <span class="bnav-icon">
+              <I size={20} strokeWidth={on ? 2.3 : 1.9} />
+              {t.ch === "live" && anyLive && <i class="bnav-dot" />}
+            </span>
+            <span>{t.label}</span>
+          </button>
+        );
+      })}
+    </nav>
+  );
+}
+
 /** A soft ping when someone else changes something in the list you're looking at. */
 function useNotifySound() {
   const tag = useApp((s) => s.active);
+  const synced = useApp((s) => (s.active ? !!s.synced[s.active] : false));
   const top = useApp((s) => (s.active ? s.views[s.active]?.activity[0] : undefined));
   const me = useApp((s) => s.me?.pub);
   const seen = useRef<{ tag: string | null; t: number }>({ tag: null, t: 0 });
   const lastPing = useRef(0);
   useEffect(() => {
     if (!top) return;
-    if (seen.current.tag !== tag) {
+    if (seen.current.tag !== tag || !synced) {
       seen.current = { tag, t: top.t };
       return;
     }
@@ -291,7 +412,7 @@ function useNotifySound() {
         sfx.notify();
       }
     }
-  }, [top, tag]);
+  }, [top, tag, synced]);
 }
 
 function Toasts() {
@@ -319,7 +440,11 @@ function ToastItem({ t }: { t: Toast }) {
     return () => clearTimeout(timer);
   }, [leaving]);
   return (
-    <div class={cx("toast", `toast--${t.kind ?? "info"}`, leaving && "is-leaving")} onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}>
+    <div
+      class={cx("toast", `toast--${t.kind ?? "info"}`, leaving && "is-leaving")}
+      onPointerEnter={(e) => e.pointerType === "mouse" && setHover(true)}
+      onPointerLeave={(e) => e.pointerType === "mouse" && setHover(false)}
+    >
       <span>{t.text}</span>
       {t.action && (
         <button

@@ -1,8 +1,8 @@
 // Everything the app does: identity, watchlists, writes, publishing, receiving, presence, persistence.
 import { generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import { hex, unhex, importKey, sealJson, openJson, hash36, randomBytes } from "./crypto";
-import { decodeCode, encodeCode, newSecret, roomKeys } from "./invite";
-import { deriveView, putWinner, sanitizeRegs, cleanValue, type RoomView, type Item } from "./crdt";
+import { decodeCode, decodeTransfer, encodeCode, encodeTransfer, newSecret, roomKeys } from "./invite";
+import { computeNextOrder, deriveView, putWinner, sanitizeRegs, cleanValue, type RoomView, type Item } from "./crdt";
 import type { ItemBase, Meta, Regs, Status, Winner, Member } from "./model";
 import * as relay from "./relay";
 import type { Event } from "./relay";
@@ -78,6 +78,33 @@ interface Rt {
 
 /** Lists whose stored data finished downloading this session. */
 const loaded = new Set<string>();
+const pendingIngests = new Map<string, number>();
+const eoseWaiting = new Set<string>();
+let readSaveTimer: ReturnType<typeof setTimeout> | undefined;
+
+function scheduleSaveRead() {
+  clearTimeout(readSaveTimer);
+  readSaveTimer = setTimeout(() => save(LS.read, app.get().lastRead), 400);
+}
+
+function maybeMarkLoaded(tag: string) {
+  if (!eoseWaiting.has(tag) || (pendingIngests.get(tag) ?? 0) > 0) return;
+  eoseWaiting.delete(tag);
+  if (rooms.has(tag)) loaded.add(tag);
+}
+
+function disposeRoom(tag: string) {
+  const rt = rooms.get(tag);
+  if (rt) {
+    clearTimeout(rt.flushTimer);
+    clearTimeout(rt.saveTimer);
+    clearTimeout(rt.recomputeTimer);
+    rooms.delete(tag);
+  }
+  loaded.delete(tag);
+  eoseWaiting.delete(tag);
+  pendingIngests.delete(tag);
+}
 
 const rooms = new Map<string, Rt>();
 let me: Me | null = null;
@@ -98,15 +125,18 @@ function publishView(tag: string) {
   const rt = rooms.get(tag);
   if (!rt) return;
   computeView(rt);
+  let readChanged = false;
   app.set((s) => {
     const views = { ...s.views, [tag]: rt.view };
     const patch: Partial<typeof s> = { views };
     // Reading a list marks it read.
     if (s.active === tag && document.visibilityState === "visible" && (s.lastRead[tag] ?? 0) < rt.view.maxT) {
       patch.lastRead = { ...s.lastRead, [tag]: rt.view.maxT };
+      readChanged = true;
     }
     return patch;
   });
+  if (readChanged) scheduleSaveRead();
 }
 
 function scheduleRecompute(rt: Rt) {
@@ -243,6 +273,22 @@ async function doFlush(rt: Rt) {
 // ---------- receiving ----------
 const D_RE = /^wl:[0-9a-f]{24}:\d{1,2}:\d{1,2}$/;
 
+function hasUnpublishedLocal(rt: Rt, pub: string): boolean {
+  const remoteMax = new Map<string, number>();
+  for (const p of Object.values(rt.data.parts)) {
+    if (p.pub !== pub) continue;
+    for (const [k, r] of Object.entries(p.regs)) {
+      const cur = remoteMax.get(k);
+      if (cur === undefined || r.t > cur) remoteMax.set(k, r.t);
+    }
+  }
+  for (const [k, r] of Object.entries(rt.data.mine)) {
+    const rem = remoteMax.get(k);
+    if (rem === undefined || r.t > rem) return true;
+  }
+  return false;
+}
+
 async function ingest(ev: Event) {
   const t = ev.tags.find((x) => x[0] === "t")?.[1];
   if (!t || !t.startsWith("wl-")) return;
@@ -260,37 +306,56 @@ async function ingest(ev: Event) {
     return !cur || ev.created_at > cur.ca;
   };
   if (!isNewer()) return;
-  let payload: { regs?: unknown };
+  pendingIngests.set(tag, (pendingIngests.get(tag) ?? 0) + 1);
   try {
-    payload = await openJson(rt.key, ev.content, d);
-  } catch {
-    return;
-  }
-  if (!isNewer() || !rooms.has(tag)) return;
-  const regs = sanitizeRegs(payload?.regs, ev.pubkey);
-  rt.data.parts[pk] = { pub: ev.pubkey, d, ca: ev.created_at, regs, ev };
-  if (me && ev.pubkey === me.pub) {
-    // Same identity on another tab/device: adopt its newer writes, keep timestamps increasing.
-    rt.data.lastCa = Math.max(rt.data.lastCa, ev.created_at);
-    let adopted = false;
-    for (const [k, r] of Object.entries(regs)) {
-      const mine = rt.data.mine[k];
-      if (!mine || r.t > mine.t) {
-        rt.data.mine[k] = r;
-        adopted = true;
+    let payload: { regs?: unknown };
+    try {
+      payload = await openJson(rt.key, ev.content, d);
+    } catch {
+      return;
+    }
+    if (!isNewer() || !rooms.has(tag)) return;
+    const regs = sanitizeRegs(payload?.regs, ev.pubkey);
+    rt.data.parts[pk] = { pub: ev.pubkey, d, ca: ev.created_at, regs, ev };
+    if (me && ev.pubkey === me.pub) {
+      // Same identity on another tab/device: adopt its newer writes, keep timestamps increasing.
+      rt.data.lastCa = Math.max(rt.data.lastCa, ev.created_at);
+      let adopted = false;
+      for (const [k, r] of Object.entries(regs)) {
+        const mine = rt.data.mine[k];
+        if (!mine || r.t > mine.t) {
+          rt.data.mine[k] = r;
+          adopted = true;
+        }
+      }
+      if (hasUnpublishedLocal(rt, me.pub) || rt.data.dirty) {
+        if (adopted) rt.data.sent = {};
+        scheduleFlush(rt, 1500);
+      } else if (adopted) {
+        const json = JSON.stringify(regs);
+        rt.data.sent[d] = hash36(json) + ":" + json.length;
       }
     }
-    if (adopted) rt.data.sent = {};
-    scheduleFlush(rt, 1500);
+    scheduleRecompute(rt);
+  } finally {
+    const left = Math.max(0, (pendingIngests.get(tag) ?? 1) - 1);
+    if (left === 0) {
+      pendingIngests.delete(tag);
+      maybeMarkLoaded(tag);
+    } else pendingIngests.set(tag, left);
   }
-  scheduleRecompute(rt);
 }
+
+const seenPresence = new Set<string>();
 
 async function ingestPresence(rt: Rt, ev: Event) {
   if (me && ev.pubkey === me.pub) return;
+  if (seenPresence.has(ev.id)) return;
+  if (seenPresence.size > 2000) seenPresence.clear();
+  seenPresence.add(ev.id);
   const now = Math.floor(Date.now() / 1000);
   if (ev.created_at < now - 300 || ev.created_at > now + 300) return;
-  let p: { w?: unknown; off?: unknown; live?: unknown; v?: unknown };
+  let p: { w?: unknown; off?: unknown; live?: unknown; v?: unknown; ts?: unknown };
   try {
     p = await openJson(rt.key, ev.content, "p:" + rt.data.tag);
   } catch {
@@ -298,9 +363,16 @@ async function ingestPresence(rt: Rt, ev: Event) {
   }
   const tag = rt.data.tag;
   const prev = app.get().presence[tag]?.[ev.pubkey];
-  // Presence events can arrive late or twice (several relays): never let an older one win.
-  if (prev?.ca && ev.created_at < prev.ca) return;
-  const pres: Presence = { at: Date.now(), ca: ev.created_at };
+  const ts = typeof p.ts === "number" && Number.isFinite(p.ts) && p.ts > 0 ? p.ts : undefined;
+  // Presence events can arrive late, twice (several relays), or within the same second: never let an older one win.
+  if (prev) {
+    if (ts !== undefined && prev.ts !== undefined) {
+      if (ts <= prev.ts) return;
+    } else if (prev.ca && ev.created_at < prev.ca) {
+      return;
+    }
+  }
+  const pres: Presence = { at: Date.now(), ca: ev.created_at, ...(ts !== undefined ? { ts } : {}) };
   if (typeof p.w === "string" && p.w) pres.w = p.w.slice(0, 200);
   if (p.off === true) pres.off = true;
   const live = p.live as Record<string, unknown> | undefined;
@@ -314,6 +386,8 @@ async function ingestPresence(rt: Rt, ev: Event) {
     };
   }
   if (!pres.off && typeof p.v === "string" && SID_RE.test(p.v)) pres.v = p.v;
+  // Fallback guard for older peers without `ts`: don't let a same-second non-live packet wipe a live stream.
+  if (ts === undefined && prev?.ca === ev.created_at && prev.live && !pres.live && !pres.off) return;
   app.set((s) => ({ presence: { ...s.presence, [tag]: { ...(s.presence[tag] ?? {}), [ev.pubkey]: pres } } }));
   // Someone just came online: say hi back right away so they see us (and our stream) without waiting a minute.
   if (!pres.off && !isOnline(prev, Date.now())) {
@@ -322,6 +396,7 @@ async function ingestPresence(rt: Rt, ev: Event) {
   }
 }
 let helloTimer: ReturnType<typeof setTimeout> | undefined;
+let lastPresTs = 0;
 
 // ---------- screen-share signals ----------
 export const SID_RE = /^[0-9a-z]{8,24}$/;
@@ -359,22 +434,31 @@ export async function sendSignal(tag: string, msg: Record<string, unknown>): Pro
 // ---------- subscription ----------
 let unsub: (() => void) | null = null;
 let rebroadcastTimer: ReturnType<typeof setTimeout> | undefined;
+let syncedTimer: ReturnType<typeof setTimeout> | undefined;
 
 function resubscribe() {
   unsub?.();
+  clearTimeout(syncedTimer);
   const tags = [...rooms.keys()];
   unsub = relay.subscribe(
     tags,
     (ev) => void ingest(ev),
     () => {
-      for (const t of tags) loaded.add(t);
-      app.set((s) => ({ synced: { ...s.synced, ...Object.fromEntries(tags.map((t) => [t, true])) } }));
+      const liveTags = tags.filter((t) => rooms.has(t));
+      for (const t of liveTags) {
+        eoseWaiting.add(t);
+        maybeMarkLoaded(t);
+      }
+      if (liveTags.length) app.set((s) => ({ synced: { ...s.synced, ...Object.fromEntries(liveTags.map((t) => [t, true])) } }));
       clearTimeout(rebroadcastTimer);
       rebroadcastTimer = setTimeout(rebroadcast, 6000);
     },
   );
   // If relays are slow, stop showing "syncing" after a while anyway.
-  setTimeout(() => app.set((s) => ({ synced: { ...s.synced, ...Object.fromEntries(tags.map((t) => [t, true])) } })), 9000);
+  syncedTimer = setTimeout(() => {
+    const liveTags = tags.filter((t) => rooms.has(t));
+    if (liveTags.length) app.set((s) => ({ synced: { ...s.synced, ...Object.fromEntries(liveTags.map((t) => [t, true])) } }));
+  }, 9000);
 }
 
 /** Re-sends every stored event (they're signed, so anyone can) so lists survive relays that forget. */
@@ -394,14 +478,16 @@ async function rebroadcast() {
 // ---------- presence ----------
 async function sendPresence(off = false) {
   if (!sk || !me) return;
+  clearTimeout(helloTimer);
   const st = app.get();
+  const ts = (lastPresTs = Math.max(Date.now(), lastPresTs + 1));
   const w = st.watching && st.watching.until > Date.now() ? st.watching.title : undefined;
   for (const rt of rooms.values()) {
     const tag = rt.data.tag;
     const s = st.stream?.tag === tag ? st.stream : null;
     const live = s ? { sid: s.sid, res: s.label, fps: s.opts.fps, since: s.since, a: s.hasAudio } : undefined;
     const v = st.viewing?.tag === tag && st.viewing.phase !== "ended" && st.viewing.phase !== "failed" ? st.viewing.sid : undefined;
-    const content = await sealJson(rt.key, off ? { off: true } : { w, live, v }, "p:" + tag);
+    const content = await sealJson(rt.key, off ? { off: true, ts } : { w, live, v, ts }, "p:" + tag);
     void relay.publish(relay.sign(sk, relay.KIND_PRESENCE, [["t", relay.tTag(rt.data.tag)]], content, Math.floor(Date.now() / 1000)));
   }
 }
@@ -482,6 +568,13 @@ export async function boot() {
   window.addEventListener("hashchange", onHashChange);
   window.addEventListener("storage", (e) => {
     if (e.key === LS.rooms) void syncRoomsFromStorage();
+    else if (e.key === LS.settings) {
+      const settings = load<Partial<Settings>>(LS.settings);
+      if (settings) app.set((s) => ({ settings: { ...s.settings, ...settings } }));
+    } else if (e.key === LS.read) {
+      const read = load<Record<string, number>>(LS.read);
+      if (read) app.set({ lastRead: read });
+    }
   });
 }
 
@@ -493,9 +586,9 @@ async function syncRoomsFromStorage() {
     if (!secret) continue;
     const { tag } = await roomKeys(secret);
     const rt = rooms.get(tag) ?? (await openRoom(code, load<RoomData>(LS.room(tag))));
-    if (rt) order.push(tag);
+    if (rt && !order.includes(tag)) order.push(tag);
   }
-  for (const tag of [...rooms.keys()]) if (!order.includes(tag)) rooms.delete(tag);
+  for (const tag of [...rooms.keys()]) if (!order.includes(tag)) disposeRoom(tag);
   const views: Record<string, RoomView> = {};
   for (const tag of order) views[tag] = rooms.get(tag)!.view;
   const active = app.get().active;
@@ -531,21 +624,36 @@ function writeMember(tag: string, left = false) {
 /** Moving to another device: identity + list codes. Treat like a password. */
 export function exportTransfer(): string {
   if (!me) return "";
-  const codes = app.get().order.map((t) => rooms.get(t)?.data.code).filter(Boolean);
-  return "WLT1." + btoa(JSON.stringify({ sk: me.sk, name: me.name, color: me.color, codes }));
+  const codes = app.get().order.map((t) => rooms.get(t)?.data.code).filter((c): c is string => !!c);
+  return encodeTransfer({ sk: me.sk, name: me.name, color: me.color, codes });
 }
 
 export async function importTransfer(text: string): Promise<boolean> {
+  const o = decodeTransfer(text);
+  if (!o) return false;
   try {
-    const raw = text.trim();
-    if (!raw.startsWith("WLT1.")) return false;
-    const o = JSON.parse(atob(raw.slice(5))) as { sk?: string; name?: string; color?: number; codes?: string[] };
-    if (!o.sk || !/^[0-9a-f]{64}$/.test(o.sk) || !o.name) return false;
-    sk = unhex(o.sk);
-    me = { sk: o.sk, pub: getPublicKey(sk), name: String(o.name).slice(0, 32), color: Number(o.color) || 0 };
+    const prevPub = me?.pub;
+    const nextSk = unhex(o.sk);
+    const nextPub = getPublicKey(nextSk);
+    // Switching profiles on a device that already had lists: clear the old profile's local rooms first.
+    if (prevPub && prevPub !== nextPub) {
+      for (const tag of [...rooms.keys()]) {
+        disposeRoom(tag);
+        try {
+          localStorage.removeItem(LS.room(tag));
+        } catch {
+          /* ignore */
+        }
+      }
+      app.set({ order: [], views: {}, synced: {}, presence: {}, lastRead: {}, active: null });
+      save(LS.read, {});
+      saveRoomList();
+    }
+    sk = nextSk;
+    me = { sk: o.sk, pub: nextPub, name: o.name, color: o.color };
     save(LS.me, me);
     app.set({ me, boot: "ready" });
-    for (const c of o.codes ?? []) await joinRoom(c, true);
+    for (const c of o.codes) await joinRoom(c, true);
     const first = app.get().order[0];
     if (first && !app.get().active) go(first, "next");
     return true;
@@ -560,6 +668,7 @@ export async function createRoom(name: string, icon: string, color: number): Pro
   const rt = await openRoom(code);
   if (!rt || !me) return null;
   const tag = rt.data.tag;
+  loaded.add(tag);
   app.set((s) => ({
     order: [...s.order, tag],
     views: { ...s.views, [tag]: rt.view },
@@ -604,10 +713,7 @@ export async function leaveRoom(tag: string) {
   if (!rt) return;
   writeMember(tag, true);
   await flush(rt).catch(() => {});
-  clearTimeout(rt.flushTimer);
-  clearTimeout(rt.saveTimer);
-  clearTimeout(rt.recomputeTimer);
-  rooms.delete(tag);
+  disposeRoom(tag);
   try {
     localStorage.removeItem(LS.room(tag));
   } catch {
@@ -616,9 +722,16 @@ export async function leaveRoom(tag: string) {
   app.set((s) => {
     const order = s.order.filter((t) => t !== tag);
     const views = { ...s.views };
+    const synced = { ...s.synced };
+    const presence = { ...s.presence };
+    const lastRead = { ...s.lastRead };
     delete views[tag];
-    return { order, views, active: s.active === tag ? order[0] ?? null : s.active, modal: null };
+    delete synced[tag];
+    delete presence[tag];
+    delete lastRead[tag];
+    return { order, views, synced, presence, lastRead, active: s.active === tag ? order[0] ?? null : s.active, modal: null };
   });
+  save(LS.read, app.get().lastRead);
   saveRoomList();
   resubscribe();
   const a = app.get().active;
@@ -711,18 +824,30 @@ export function moveToTop(tag: string, id: string) {
 /** Drag reorder inside Next Up: put `id` right before `beforeId` (or at the end). */
 export function reorderNext(tag: string, id: string, beforeId: string | null) {
   const view = getRoom(tag);
-  const item = view?.byId.get(id);
-  if (!view || !item) return;
-  const list = view.byStatus.next.filter((x) => x.id !== id);
-  const idx = beforeId ? list.findIndex((x) => x.id === beforeId) : list.length;
-  const prev = list[idx - 1];
-  const next = list[idx];
-  let q: number;
-  if (!prev && !next) q = Date.now();
-  else if (!prev) q = next.status.q - 1;
-  else if (!next) q = prev.status.q + 1;
-  else q = (prev.status.q + next.status.q) / 2;
-  write(tag, [["s:" + id, { st: "next", at: item.status.at, q }]]);
+  if (!view || !view.byId.has(id)) return;
+  const updates = computeNextOrder(
+    view.byStatus.next.map((x) => ({ id: x.id, q: x.status.q })),
+    id,
+    beforeId,
+  );
+  if (!updates.length) return;
+  write(
+    tag,
+    updates.map((u) => ["s:" + u.id, { st: "next" as Status, at: view.byId.get(u.id)?.status.at ?? Date.now(), q: u.q }]),
+  );
+}
+
+/** Moves an item one slot earlier (-1) or later (+1) inside Next Up (handy on phones and keyboard). */
+export function moveInNext(tag: string, id: string, delta: -1 | 1) {
+  const view = getRoom(tag);
+  if (!view) return;
+  const list = view.byStatus.next;
+  const idx = list.findIndex((x) => x.id === id);
+  if (idx < 0) return;
+  const to = idx + delta;
+  if (to < 0 || to >= list.length) return;
+  const beforeId = delta < 0 ? list[to].id : list[to + 1]?.id ?? null;
+  reorderNext(tag, id, beforeId);
 }
 
 export function rate(tag: string, id: string, v: number | null) {

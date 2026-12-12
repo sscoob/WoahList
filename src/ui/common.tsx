@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { ComponentChildren, RefObject } from "preact";
-import { BookOpen, Film, Gamepad2, Shapes, Tv, Video, Sparkles } from "lucide-preact";
+import { BookOpen, Film, Gamepad2, Shapes, Tv, Video, Sparkles, X } from "lucide-preact";
 import { colorOf, fmtRating, ratingColor, type Kind } from "../core/model";
+import { closeModal } from "../core/store";
+import { sfx } from "../core/sfx";
 
 export const reduceMotion = () => typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -12,7 +14,9 @@ export function cx(...c: (string | false | null | undefined)[]) {
 export function initials(name: string) {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   if (!parts.length) return "?";
-  return (parts.length > 1 ? parts[0][0] + parts[1][0] : [...parts[0]].slice(0, 1).join("")).toUpperCase();
+  const a = [...parts[0]][0] ?? "";
+  const b = parts.length > 1 ? [...parts[1]][0] ?? "" : "";
+  return (a + b).toUpperCase() || "?";
 }
 
 export function Avatar(props: { name: string; color?: number; size?: number; online?: boolean; ring?: string }) {
@@ -118,20 +122,49 @@ export function tip(text: string, side: TipState["side"] = "top") {
   return { onMouseEnter: show, onMouseLeave: hide, onFocus: show, onBlur: hide, onPointerDown: hide, "aria-label": text };
 }
 
+export function clearTip() {
+  setTipGlobal?.(null);
+}
+
 export function TooltipHost() {
   const [t, setT] = useState<TipState | null>(null);
+  const tipRef = useRef<HTMLDivElement>(null);
+  const [shiftX, setShiftX] = useState(0);
+
   useEffect(() => {
     setTipGlobal = setT;
     const hide = () => setT(null);
     window.addEventListener("scroll", hide, true);
+    window.addEventListener("pointerdown", hide, true);
+    window.addEventListener("keydown", hide, true);
+    window.addEventListener("blur", hide);
     return () => {
       setTipGlobal = null;
       window.removeEventListener("scroll", hide, true);
+      window.removeEventListener("pointerdown", hide, true);
+      window.removeEventListener("keydown", hide, true);
+      window.removeEventListener("blur", hide);
     };
   }, []);
+
+  useLayoutEffect(() => {
+    const el = tipRef.current;
+    if (!t || !el) return setShiftX(0);
+    const r = el.getBoundingClientRect();
+    let dx = 0;
+    if (r.right > window.innerWidth - 8) dx = window.innerWidth - 8 - r.right;
+    else if (r.left < 8) dx = 8 - r.left;
+    setShiftX(dx);
+  }, [t]);
+
   if (!t || matchMedia("(hover: none)").matches) return null;
   return (
-    <div class={`tooltip tooltip--${t.side}`} style={{ left: `${t.x}px`, top: `${t.y}px` }} key={t.text + t.x + t.y}>
+    <div
+      ref={tipRef}
+      class={`tooltip tooltip--${t.side}`}
+      style={{ left: `${t.x + shiftX}px`, top: `${t.y}px` }}
+      key={t.text + t.x + t.y}
+    >
       {t.text}
     </div>
   );
@@ -163,9 +196,12 @@ export function centerOf(el: Element | null | undefined) {
 }
 
 // ---------- FLIP: smooth re-layout of keyed children ----------
-export function useFlip(ref: RefObject<HTMLElement | null>) {
+export function useFlip(ref: RefObject<HTMLElement | null>, dep?: string) {
   const prev = useRef(new Map<string, { x: number; y: number }>());
+  const lastDep = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
+    if (dep !== undefined && dep === lastDep.current) return;
+    lastDep.current = dep;
     const el = ref.current;
     if (!el) return;
     const next = new Map<string, { x: number; y: number }>();
@@ -195,6 +231,46 @@ export function useFlip(ref: RefObject<HTMLElement | null>) {
     }
     prev.current = next;
   });
+}
+
+/** Tracks an active child's offset rect and re-measures on container resize. */
+export function useActiveRect(ref: RefObject<HTMLElement | null>, selector: string, deps: unknown[]) {
+  const [rect, setRect] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
+  useLayoutEffect(() => {
+    const root = ref.current;
+    if (!root) return setRect(null);
+    const measure = () => {
+      const el = root.querySelector<HTMLElement>(selector);
+      setRect(el ? { left: el.offsetLeft, top: el.offsetTop, width: el.offsetWidth, height: el.offsetHeight } : null);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(root);
+    return () => ro.disconnect();
+  }, deps);
+  return rect;
+}
+
+export function DlgHead({ title, sub }: { title: string; sub?: ComponentChildren }) {
+  return (
+    <div class="dlg-head">
+      <div>
+        <h2>{title}</h2>
+        {sub && <p>{sub}</p>}
+      </div>
+      <button
+        class="icon-btn"
+        onClick={() => {
+          sfx.close();
+          closeModal();
+        }}
+        {...tip("Close")}
+      >
+        <X size={20} />
+      </button>
+    </div>
+  );
 }
 
 export function Empty(props: { title: string; text?: string; children?: ComponentChildren; face?: "woah" | "sleepy" | "happy" }) {

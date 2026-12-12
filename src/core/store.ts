@@ -64,6 +64,8 @@ export interface Presence {
   at: number;
   /** event created_at (seconds), to ignore late duplicates */
   ca?: number;
+  /** sender monotonic ms timestamp, to break same-second ties */
+  ts?: number;
   w?: string;
   off?: boolean;
   live?: LiveInfo;
@@ -83,7 +85,8 @@ export type Modal =
   | { type: "leave" }
   | { type: "install" }
   | { type: "transfer" }
-  | { type: "golive" };
+  | { type: "golive" }
+  | { type: "shortcuts" };
 
 export interface Toast {
   id: number;
@@ -152,6 +155,14 @@ export const app = {
   get: () => state,
   set(patch: Partial<AppState> | ((s: AppState) => Partial<AppState>)) {
     const p = typeof patch === "function" ? patch(state) : patch;
+    let changed = false;
+    for (const k in p) {
+      if (!Object.is(state[k as keyof AppState], p[k as keyof AppState])) {
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) return;
     state = { ...state, ...p };
     for (const l of [...listeners]) l();
   },
@@ -168,21 +179,22 @@ export function useApp<T>(sel: (s: AppState) => T): T {
   const val = sel(state);
   const valRef = useRef(val);
   valRef.current = val;
-  useEffect(
-    () =>
-      app.sub(() => {
-        const next = selRef.current(state);
-        if (!Object.is(next, valRef.current)) force(0);
-      }),
-    [],
-  );
+  useEffect(() => {
+    const check = () => {
+      const next = selRef.current(state);
+      if (!Object.is(next, valRef.current)) force(0);
+    };
+    const off = app.sub(check);
+    check();
+    return off;
+  }, []);
   return val;
 }
 
 let toastId = 0;
 export function toast(text: string, opts: Omit<Toast, "id" | "text"> = {}) {
   const id = ++toastId;
-  app.set((s) => ({ toasts: [...s.toasts.slice(-3), { id, text, ...opts }] }));
+  app.set((s) => ({ toasts: [...s.toasts.slice(-1), { id, text, ...opts }] }));
   return id;
 }
 export function dismissToast(id: number) {

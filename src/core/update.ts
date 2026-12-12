@@ -30,8 +30,12 @@ async function check() {
     if (!res.ok) return;
     const v = (await res.json()) as { version?: string; build?: string };
     if (!v.build || v.build === BUILD) return;
-    // Fresh launch: just swap before anyone gets into anything.
+    // Fresh launch: just swap before anyone gets into anything. Never interrupt a live stream.
     const s = app.get();
+    if (s.stream || s.viewing) {
+      app.set({ update: v.version ?? "new" });
+      return;
+    }
     if (Date.now() - bootAt < 8000 && !s.modal) return reloadNow();
     if (document.visibilityState === "hidden") return reloadNow();
     app.set({ update: v.version ?? "new" });
@@ -48,7 +52,8 @@ export function startUpdates() {
   void check();
   setInterval(check, 5 * 60_000);
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "hidden" && app.get().update) reloadNow();
+    const s = app.get();
+    if (document.visibilityState === "hidden" && s.update && !s.stream && !s.viewing) reloadNow();
     else if (document.visibilityState === "visible") void check();
   });
 

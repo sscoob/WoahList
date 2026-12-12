@@ -23,7 +23,7 @@ import { isOnline, openModal, useApp, type Channel } from "../core/store";
 import { go, setWatching, unreadCount, updateSettings } from "../core/engine";
 import { colorOf, STATUS_INFO } from "../core/model";
 import { sfx } from "../core/sfx";
-import { Avatar, cx, tip } from "./common";
+import { Avatar, cx, tip, useActiveRect } from "./common";
 import { promptInstall } from "./install";
 import { LivePill, useLives } from "./Stream";
 import { stopStream, watch } from "../core/stream";
@@ -59,13 +59,7 @@ export function Sidebar() {
   const listRef = useRef<HTMLDivElement>(null);
   const lives = useLives(tag);
   const myLive = useApp((s) => !!s.stream && s.stream.tag === s.active);
-  const [bar, setBar] = useState<{ top: number; height: number } | null>(null);
-
-  // The active-row highlight slides between rows.
-  useEffect(() => {
-    const el = listRef.current?.querySelector<HTMLElement>(".chan.is-active");
-    setBar(el ? { top: el.offsetTop, height: el.offsetHeight } : null);
-  }, [channel, tag, view ? 1 : 0, lives.length, myLive]);
+  const bar = useActiveRect(listRef, ".chan.is-active", [channel, tag, view ? 1 : 0, lives.length, myLive]);
 
   if (!tag) return <aside class="sidebar sidebar--empty" />;
 

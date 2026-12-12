@@ -1,7 +1,8 @@
 import { useRef } from "preact/hooks";
-import { Pencil, Plus, UserPlus } from "lucide-preact";
-import { isOnline, openModal, useApp } from "../core/store";
-import { saveSite } from "../core/engine";
+import { Pencil, Plus, RotateCcw, UserPlus } from "lucide-preact";
+import { isOnline, openModal, toast, useApp } from "../core/store";
+import { go, restoreItem, saveSite } from "../core/engine";
+import { watch } from "../core/stream";
 import { STATUS_INFO, colorOf, ratingLabel } from "../core/model";
 import type { Act, RoomView, MemberView } from "../core/crdt";
 import { prettyHost } from "../core/search";
@@ -22,7 +23,7 @@ const PRESETS = [
 
 export function Sites({ tag, view }: { tag: string; view: RoomView }) {
   const gridRef = useRef<HTMLDivElement>(null);
-  useFlip(gridRef);
+  useFlip(gridRef, view.sites.map((s) => s.id).join(","));
   const missing = PRESETS.filter((p) => !view.sites.some((s) => prettyHost(s.url) === prettyHost(p.url)));
   return (
     <div class="sites-wrap">
@@ -84,16 +85,16 @@ function dayLabel(t: number) {
   return d.toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" });
 }
 
-function actText(a: Act) {
+function actText(a: Act, view: RoomView) {
   switch (a.type) {
     case "added":
-      return <>added {title(a)}</>;
+      return <>added {title(a, view)}</>;
     case "moved":
-      return a.status === "done" ? <>finished {title(a)}</> : a.status === "watching" ? <>started watching {title(a)}</> : <>moved {title(a)} to {STATUS_INFO[a.status!].label}</>;
+      return a.status === "done" ? <>finished {title(a, view)}</> : a.status === "watching" ? <>started watching {title(a, view)}</> : <>moved {title(a, view)} to {STATUS_INFO[a.status!].label}</>;
     case "rated":
-      return <>rated {title(a)}</>;
+      return <>rated {title(a, view)}</>;
     case "take":
-      return <>said something about {title(a)}</>;
+      return <>said something about {title(a, view)}</>;
     case "removed":
       return <>removed {a.title ? <b>{a.title}</b> : "a title"}</>;
     case "site":
@@ -105,9 +106,15 @@ function actText(a: Act) {
   }
 }
 
-function title(a: Act) {
-  return a.itemId && a.type !== "removed" ? (
-    <button class="act-title" onClick={() => openModal({ type: "item", id: a.itemId! })}>
+function title(a: Act, view: RoomView) {
+  return a.itemId && a.type !== "removed" && view.byId.has(a.itemId) ? (
+    <button
+      class="act-title"
+      onClick={() => {
+        sfx.open();
+        openModal({ type: "item", id: a.itemId! });
+      }}
+    >
       {a.title}
     </button>
   ) : (
@@ -115,7 +122,7 @@ function title(a: Act) {
   );
 }
 
-export function ActivityFeed({ view }: { view: RoomView }) {
+export function ActivityFeed({ tag, view }: { tag: string; view: RoomView }) {
   const now = useApp((s) => s.tick);
   if (!view.activity.length) return <Empty title="Quiet in here" text="When people add, finish or rate things, it shows up here." face="sleepy" />;
   let last = "";
@@ -126,6 +133,7 @@ export function ActivityFeed({ view }: { view: RoomView }) {
         const day = dayLabel(a.t);
         const head = day !== last;
         last = day;
+        const canRestore = a.type === "removed" && !!a.itemId && !view.byId.has(a.itemId);
         return (
           <div key={a.key} class="feed-block" style={{ "--i": Math.min(i, 16) }}>
             {head && (
@@ -137,8 +145,20 @@ export function ActivityFeed({ view }: { view: RoomView }) {
               <Avatar name={m?.name ?? "?"} color={m?.color} size={36} />
               <div class="act-body">
                 <div class="act-line">
-                  <b style={{ color: colorOf(m?.color) }}>{m?.name ?? "Someone"}</b> {actText(a)}
+                  <b style={{ color: colorOf(m?.color) }}>{m?.name ?? "Someone"}</b> {actText(a, view)}
                   <span class="act-time">{timeAgo(a.t, Math.max(now, Date.now()))}</span>
+                  {canRestore && (
+                    <button
+                      class="link-btn act-restore"
+                      onClick={() => {
+                        restoreItem(tag, a.itemId!);
+                        sfx.pop();
+                        toast(`Restored ${a.title ?? "title"}`, { kind: "ok" });
+                      }}
+                    >
+                      <RotateCcw size={12} /> Restore
+                    </button>
+                  )}
                 </div>
                 {a.type === "rated" && a.rating !== undefined && a.rating !== null && (
                   <div class="act-rating">
@@ -187,8 +207,9 @@ export function People({ tag, view, compact = false }: { tag: string; view: Room
     const vSid = m.pub === me?.pub ? viewingSid : presence?.[m.pub]?.v;
     const watchingWho = isOn && vSid ? members.find((x) => (x.pub === me?.pub ? streamSid : presence?.[x.pub]?.live?.sid) === vSid) : undefined;
     const st = stats(m.pub);
-    return (
-      <div key={m.pub} class={cx("person", !isOn && "is-off")}>
+    const watchable = isLive && m.pub !== me?.pub;
+    const inner = (
+      <>
         <Avatar name={m.name} color={m.color} size={compact ? 32 : 40} online={isOn} />
         <div class="person-text">
           <b style={{ color: colorOf(m.color) }}>
@@ -196,8 +217,28 @@ export function People({ tag, view, compact = false }: { tag: string; view: Room
             {m.pub === me?.pub && <span class="pill pill--you">you</span>}
             {isLive && <LivePill small />}
           </b>
-          <small>{isLive ? "Sharing their screen" : watchingWho ? `Watching ${watchingWho.name}'s stream` : isOn && status ? `Watching ${status}` : compact ? (isOn ? "Online" : "Offline") : `${st.n} rated${st.avg !== null ? ` · gives ${st.avg.toFixed(1)} on average` : ""}`}</small>
+          <small>{isLive ? (watchable ? "Tap to watch stream" : "Sharing your screen") : watchingWho ? `Watching ${watchingWho.name}'s stream` : isOn && status ? `Watching ${status}` : compact ? (isOn ? "Online" : "Offline") : `${st.n} rated${st.avg !== null ? ` · gives ${st.avg.toFixed(1)} on average` : ""}`}</small>
         </div>
+      </>
+    );
+    if (watchable) {
+      return (
+        <button
+          key={m.pub}
+          class="person person--live"
+          onClick={() => {
+            sfx.tap();
+            go(tag, "live");
+            watch(tag, m.pub);
+          }}
+        >
+          {inner}
+        </button>
+      );
+    }
+    return (
+      <div key={m.pub} class={cx("person", !isOn && "is-off")}>
+        {inner}
       </div>
     );
   };

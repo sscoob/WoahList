@@ -1,6 +1,5 @@
-import { useEffect, useState } from "preact/hooks";
-import type { ComponentChildren } from "preact";
-import { Check, Copy, Download, KeyRound, Share, Smartphone, X } from "lucide-preact";
+import { useEffect, useRef, useState } from "preact/hooks";
+import { Check, Copy, Download, Keyboard, KeyRound, Share, Smartphone } from "lucide-preact";
 import { app, closeModal, toast, useApp, type Modal } from "../core/store";
 import {
   codeOf,
@@ -22,7 +21,7 @@ import { prettyHost } from "../core/search";
 import { CHANGELOG } from "../core/changelog";
 import { VERSION, applyUpdate } from "../core/update";
 import { sfx } from "../core/sfx";
-import { Avatar, cx, isStandalone, tip } from "./common";
+import { Avatar, DlgHead, cx, isStandalone } from "./common";
 import { Logo } from "./Logo";
 import { ItemSheet } from "./ItemSheet";
 import { AddDialog } from "./AddDialog";
@@ -30,15 +29,34 @@ import { canPromptInstall, promptInstall } from "./install";
 import { GoLiveDialog } from "./Stream";
 
 // ---------------- host ----------------
+function modalKey(m: Modal): string {
+  switch (m.type) {
+    case "item":
+      return "item:" + m.id;
+    case "add":
+      return "add:" + (m.query ?? "");
+    case "join":
+      return "join:" + (m.code ?? "");
+    case "site":
+      return "site:" + (m.id ?? "new");
+    default:
+      return m.type;
+  }
+}
+
 export function ModalHost() {
   const modal = useApp((s) => s.modal);
   const [shown, setShown] = useState<Modal | null>(modal);
   const [closing, setClosing] = useState(false);
+  const [dragY, setDragY] = useState(0);
+  const modalRef = useRef<HTMLDivElement>(null);
+  const swipeRef = useRef<{ y: number; active: boolean } | null>(null);
 
   useEffect(() => {
     if (modal) {
       setShown(modal);
       setClosing(false);
+      setDragY(0);
       return;
     }
     if (!shown) return;
@@ -46,6 +64,7 @@ export function ModalHost() {
     const t = setTimeout(() => {
       setShown(null);
       setClosing(false);
+      setDragY(0);
     }, 200);
     return () => clearTimeout(t);
   }, [modal]);
@@ -65,6 +84,36 @@ export function ModalHost() {
 
   if (!shown) return null;
   const size = shown.type === "item" ? "lg" : shown.type === "add" ? "add" : "md";
+
+  const onTouchStart = (e: TouchEvent) => {
+    if (window.innerWidth > 860 || e.touches.length !== 1) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest(".rate-track, input, textarea, select")) return;
+    const scroller = modalRef.current?.querySelector<HTMLElement>(".sheet, .dlg, .add-list");
+    if (scroller && scroller.scrollTop > 4) return;
+    swipeRef.current = { y: e.touches[0].clientY, active: false };
+  };
+  const onTouchMove = (e: TouchEvent) => {
+    const s = swipeRef.current;
+    if (!s || e.touches.length !== 1) return;
+    const dy = e.touches[0].clientY - s.y;
+    if (dy > 10) {
+      s.active = true;
+      setDragY(Math.min(dy * 0.85, 260));
+    } else if (s.active) {
+      setDragY(0);
+    }
+  };
+  const onTouchEnd = () => {
+    const s = swipeRef.current;
+    swipeRef.current = null;
+    if (!s?.active) return;
+    if (dragY > 85) {
+      sfx.close();
+      closeModal();
+    } else setDragY(0);
+  };
+
   return (
     <div class={cx("modal-root", closing && "is-closing")}>
       <div
@@ -74,8 +123,21 @@ export function ModalHost() {
           closeModal();
         }}
       />
-      <div class={`modal modal--${size}`} role="dialog" aria-modal="true">
-        {renderModal(shown)}
+      <div
+        ref={modalRef}
+        class={cx(`modal modal--${size}`, dragY > 0 && "is-swiping")}
+        style={dragY > 0 ? { transform: `translateY(${dragY}px)` } : undefined}
+        role="dialog"
+        aria-modal="true"
+        onTouchStart={onTouchStart}
+        onTouchMove={onTouchMove}
+        onTouchEnd={onTouchEnd}
+        onTouchCancel={onTouchEnd}
+      >
+        <div class="sheet-handle" aria-hidden="true" />
+        <div class="modal-inner" key={modalKey(shown)}>
+          {renderModal(shown)}
+        </div>
       </div>
     </div>
   );
@@ -107,21 +169,9 @@ function renderModal(m: Modal) {
       return <TransferDialog />;
     case "golive":
       return <GoLiveDialog />;
+    case "shortcuts":
+      return <ShortcutsDialog />;
   }
-}
-
-function Head({ title, sub }: { title: string; sub?: ComponentChildren }) {
-  return (
-    <div class="dlg-head">
-      <div>
-        <h2>{title}</h2>
-        {sub && <p>{sub}</p>}
-      </div>
-      <button class="icon-btn" onClick={closeModal} {...tip("Close")}>
-        <X size={20} />
-      </button>
-    </div>
-  );
 }
 
 // ---------------- create / join ----------------
@@ -213,7 +263,7 @@ function CreateJoin({ joinCode }: { joinCode?: string }) {
 
   return (
     <div class="dlg">
-      <Head title={tab === "create" ? "Start a new list" : "Join a friend's list"} sub={tab === "create" ? "A list is like a server: invite friends, add stuff, rate it." : "Paste the invite link or code they sent you."} />
+      <DlgHead title={tab === "create" ? "Start a new list" : "Join a friend's list"} sub={tab === "create" ? "A list is like a server: invite friends, add stuff, rate it." : "Paste the invite link or code they sent you."} />
       <div class="tabs">
         <button class={cx("tab", tab === "create" && "is-on")} onClick={() => setTab("create")}>
           Create
@@ -260,6 +310,8 @@ function CreateJoin({ joinCode }: { joinCode?: string }) {
 // ---------------- invite ----------------
 export function CopyField({ value, label }: { value: string; label?: string }) {
   const [copied, setCopied] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(value);
@@ -273,7 +325,8 @@ export function CopyField({ value, label }: { value: string; label?: string }) {
     }
     setCopied(true);
     sfx.copy();
-    setTimeout(() => setCopied(false), 1600);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setCopied(false), 1600);
   };
   return (
     <div class={cx("copy", copied && "is-copied")}>
@@ -294,7 +347,7 @@ function Invite() {
   const canShare = typeof navigator.share === "function";
   return (
     <div class="dlg">
-      <Head title={`Invite friends to ${view?.meta?.name ?? "this list"}`} sub="Send them this link. They open it, pick a name, and they're in." />
+      <DlgHead title={`Invite friends to ${view?.meta?.name ?? "this list"}`} sub="Send them this link. They open it, pick a name, and they're in." />
       <div class="dlg-body">
         <CopyField value={link} label="Invite link" />
         {canShare && (
@@ -329,7 +382,7 @@ function ListSettings() {
   };
   return (
     <div class="dlg">
-      <Head title="Edit list" sub="Changes show up for everyone." />
+      <DlgHead title="Edit list" sub="Changes show up for everyone." />
       <form class="dlg-body" onSubmit={save}>
         <IconPicker icon={icon} color={color} onIcon={setIcon} onColor={setColor} />
         <label class="field">
@@ -353,7 +406,7 @@ function Leave() {
   if (!tag) return null;
   return (
     <div class="dlg">
-      <Head title={`Leave ${meta?.name ?? "this list"}?`} />
+      <DlgHead title={`Leave ${meta?.name ?? "this list"}?`} />
       <div class="dlg-body">
         <p class="muted">It disappears from this device. Your ratings stay for the group. You can come back any time with the invite link.</p>
         <div class="row-end">
@@ -389,14 +442,14 @@ function SiteDialog({ id }: { id?: string }) {
     const fixed = safeUrl(/^https?:\/\//i.test(u) ? u : "https://" + u);
     if (!u || !fixed || !prettyHost(fixed).includes(".")) return setErr("That link doesn't look right. Try something like netflix.com");
     const host = prettyHost(fixed);
-    const nm = name.trim() || host.split(".")[0].replace(/^./, (c) => c.toUpperCase());
+    const nm = (name.trim() || host.split(".")[0].replace(/^./, (c) => c.toUpperCase())).slice(0, 40);
     saveSite(tag, id, nm, fixed);
     sfx.success();
     closeModal();
   };
   return (
     <div class="dlg">
-      <Head title={id ? "Edit site" : "Add a site"} sub="A quick way for everyone to jump to where you watch." />
+      <DlgHead title={id ? "Edit site" : "Add a site"} sub="A quick way for everyone to jump to where you watch." />
       <form class="dlg-body" onSubmit={save}>
         <label class="field">
           <span>Link</span>
@@ -445,33 +498,36 @@ function SettingsDialog() {
   const [color, setColor] = useState(me?.color ?? 0);
   if (!me) return null;
   const dirty = name.trim() !== me.name || color !== me.color;
+  const saveProfile = (e: Event) => {
+    e.preventDefault();
+    const clean = name.trim();
+    if (!clean || !dirty) return;
+    setName(clean);
+    updateMe(clean, color);
+    sfx.success();
+    toast("Profile updated", { kind: "ok" });
+  };
   return (
     <div class="dlg">
-      <Head title="Settings" />
+      <DlgHead title="Settings" />
       <div class="dlg-body">
-        <div class="set-profile">
-          <Avatar name={name || "?"} color={color} size={56} />
-          <div class="set-profile-fields">
-            <label class="field">
-              <span>Your name</span>
-              <input value={name} maxLength={32} onInput={(e) => setName((e.target as HTMLInputElement).value)} />
-            </label>
-            <ColorRow value={color} onChange={setColor} />
+        <form class="set-profile-form" onSubmit={saveProfile}>
+          <div class="set-profile">
+            <Avatar name={name || "?"} color={color} size={56} />
+            <div class="set-profile-fields">
+              <label class="field">
+                <span>Your name</span>
+                <input value={name} maxLength={32} onInput={(e) => setName((e.target as HTMLInputElement).value)} />
+              </label>
+              <ColorRow value={color} onChange={setColor} />
+            </div>
           </div>
-        </div>
-        {dirty && (
-          <button
-            class="btn btn--primary btn--block"
-            disabled={!name.trim()}
-            onClick={() => {
-              updateMe(name, color);
-              sfx.success();
-              toast("Profile updated", { kind: "ok" });
-            }}
-          >
-            Save profile
-          </button>
-        )}
+          {dirty && (
+            <button type="submit" class="btn btn--primary btn--block" disabled={!name.trim()}>
+              Save profile
+            </button>
+          )}
+        </form>
 
         <div class="set-row">
           <div>
@@ -528,6 +584,15 @@ function SettingsDialog() {
             <Smartphone size={15} /> Transfer
           </button>
         </div>
+        <div class="set-row only-desktop">
+          <div>
+            <b>Keyboard shortcuts</b>
+            <small>Press ? anytime to view</small>
+          </div>
+          <button class="btn btn--ghost btn--sm" onClick={() => app.set({ modal: { type: "shortcuts" } })}>
+            <Keyboard size={15} /> View
+          </button>
+        </div>
 
         <div class="about">
           <Logo size={36} />
@@ -567,7 +632,7 @@ function TransferDialog() {
   const [err, setErr] = useState("");
   return (
     <div class="dlg">
-      <Head title="Use on another device" sub="Your profile lives on this device. A transfer code copies it, with all your lists, to another one." />
+      <DlgHead title="Use on another device" sub="Your profile lives on this device. A transfer code copies it, with all your lists, to another one." />
       <div class="dlg-body">
         <p class="note">
           <KeyRound size={14} /> Treat this code like a password. Anyone with it can act as you.
@@ -620,7 +685,7 @@ function InstallHelp() {
   const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
   return (
     <div class="dlg">
-      <Head title="Install WoahList" sub="One-time install. After that it updates itself." />
+      <DlgHead title="Install WoahList" sub="One-time install. After that it updates itself." />
       <div class="dlg-body">
         {canPromptInstall() ? (
           <button class="btn btn--primary btn--block" onClick={() => void promptInstall()}>
@@ -649,6 +714,40 @@ function InstallHelp() {
             <li>That's it. It opens in its own window and updates itself.</li>
           </ol>
         )}
+      </div>
+    </div>
+  );
+}
+
+const SHORTCUTS: [string[], string][] = [
+  [["Ctrl+K", "/"], "Add a movie, show, anime or link"],
+  [["Ctrl+V"], "Paste any link directly onto a list"],
+  [["Ctrl+F"], "Filter titles in the current view"],
+  [["1 – 4"], "Jump to Next Up, Watching, Not Watched, Finished"],
+  [["5 – 8"], "Jump to Live, Sites, Activity, People"],
+  [["[", "]"], "Switch between your watchlists"],
+  [["F", "M"], "Full screen or mute while watching a stream"],
+  [["?"], "Open this shortcuts list"],
+  [["Esc"], "Close any dialog or panel"],
+];
+
+function ShortcutsDialog() {
+  return (
+    <div class="dlg">
+      <DlgHead title="Keyboard shortcuts" sub="Quick ways to move around on a computer." />
+      <div class="dlg-body">
+        <div class="shortcuts">
+          {SHORTCUTS.map(([keys, desc]) => (
+            <div class="shortcut" key={desc}>
+              <span>{desc}</span>
+              <span class="shortcut-keys">
+                {keys.map((k) => (
+                  <kbd key={k}>{k}</kbd>
+                ))}
+              </span>
+            </div>
+          ))}
+        </div>
       </div>
     </div>
   );

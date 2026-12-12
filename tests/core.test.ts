@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { deriveView, putWinner, sanitizeRegs, safeUrl } from "../src/core/crdt";
-import { decodeCode, encodeCode, newSecret, roomKeys } from "../src/core/invite";
+import { computeNextOrder, deriveView, putWinner, sanitizeRegs, safeUrl } from "../src/core/crdt";
+import { decodeCode, decodeTransfer, encodeCode, encodeTransfer, newSecret, roomKeys } from "../src/core/invite";
 import { importKey, openJson, sealJson } from "../src/core/crypto";
-import { combine, parseAnilist, parseTvmaze, parseWiki, wikiKind, youtubeId, isLink } from "../src/core/search";
+import { combine, norm, parseAnilist, parseTvmaze, parseWiki, siteSearchUrl, wikiKind, youtubeId, isLink } from "../src/core/search";
 import { ratingLabel, ratingColor, type Winner } from "../src/core/model";
 
 const A = "a".repeat(64);
@@ -103,6 +103,29 @@ describe("merge + view", () => {
     expect(v.byStatus.backlog).toHaveLength(1);
     expect(v.activity.map((a) => a.type)).toEqual(["added", "joined"]);
   });
+
+  it("computeNextOrder handles front, middle, end, missing targets, and float collapse", () => {
+    const list = [
+      { id: "a", q: 100 },
+      { id: "b", q: 200 },
+      { id: "c", q: 300 },
+    ];
+    expect(computeNextOrder(list, "c", "a")).toEqual([{ id: "c", q: -900 }]);
+    expect(computeNextOrder(list, "a", null)).toEqual([{ id: "a", q: 1300 }]);
+    expect(computeNextOrder(list, "c", "b")).toEqual([{ id: "c", q: 150 }]);
+    expect(computeNextOrder(list, "a", "missing")).toEqual([]);
+    expect(computeNextOrder(list, "a", "a")).toEqual([]);
+
+    // Equal q values trigger a clean monotonic rebalance.
+    const tied = [
+      { id: "a", q: 100 },
+      { id: "b", q: 100 },
+      { id: "c", q: 200 },
+    ];
+    const rebalanced = computeNextOrder(tied, "c", "b", 5000);
+    expect(rebalanced.map((x) => x.id)).toEqual(["a", "c", "b"]);
+    expect(rebalanced[0].q < rebalanced[1].q && rebalanced[1].q < rebalanced[2].q).toBe(true);
+  });
 });
 
 describe("invites", () => {
@@ -119,6 +142,17 @@ describe("invites", () => {
     const k2 = await roomKeys(decodeCode(code)!);
     expect(k1.tag).toBe(k2.tag);
     expect(k1.tag).toMatch(/^[0-9a-f]{24}$/);
+  });
+
+  it("round-trips transfer codes with Unicode/emoji names and legacy Latin-1 codes", () => {
+    const sk = "a".repeat(64);
+    const encoded = encodeTransfer({ sk, name: "Scoob 🍿 映画", color: 2, codes: ["abc"] });
+    expect(decodeTransfer(encoded)).toEqual({ sk, name: "Scoob 🍿 映画", color: 2, codes: ["abc"] });
+    // Legacy btoa Latin-1 format still decodes cleanly and clamps invalid colors.
+    const legacy = "WLT1." + btoa(JSON.stringify({ sk, name: "Amélie", color: 99, codes: ["xyz"] }));
+    expect(decodeTransfer(legacy)).toEqual({ sk, name: "Amélie", color: 0, codes: ["xyz"] });
+    expect(decodeTransfer("WLT1.notbase64!!")).toBeNull();
+    expect(decodeTransfer("bad")).toBeNull();
   });
 });
 
@@ -174,9 +208,27 @@ describe("search parsing", () => {
     expect(out).toHaveLength(1);
     expect(out[0].source).toBe("TVmaze");
   });
-  it("keeps different years apart", () => {
+  it("keeps different years apart and still dedupes duplicate years", () => {
     const a = parseWiki({ query: { pages: [{ pageid: 1, title: "Dune (1984 film)", index: 1, description: "1984 film by David Lynch" }, { pageid: 2, title: "Dune (2021 film)", index: 2, description: "2021 film by Denis Villeneuve" }] } }, "dune");
-    expect(combine([a])).toHaveLength(2);
+    const dup = parseWiki({ query: { pages: [{ pageid: 99, title: "Dune (1984)", index: 3, description: "1984 film" }] } }, "dune");
+    expect(combine([a, dup])).toHaveLength(2);
+  });
+  it("preserves Unicode/CJK titles in norm and builds direct site search URLs", () => {
+    expect(norm("Amélie")).toBe("amelie");
+    expect(norm("千と千尋")).toBe("千と千尋");
+    expect(norm("千と千尋")).not.toBe(norm("もののけ姫"));
+    expect(siteSearchUrl("https://www.youtube.com", "Frieren")).toEqual({
+      url: "https://www.youtube.com/results?search_query=Frieren",
+      direct: true,
+    });
+    expect(siteSearchUrl("https://www.netflix.com", "Project Hail Mary")).toEqual({
+      url: "https://www.netflix.com/search?q=Project%20Hail%20Mary",
+      direct: true,
+    });
+    expect(siteSearchUrl("https://mycustomsite.example", "Frieren")).toEqual({
+      url: "https://mycustomsite.example",
+      direct: false,
+    });
   });
   it("parses AniList", () => {
     const r = parseAnilist({ data: { Page: { media: [{ id: 5, title: { romaji: "Sousou no Frieren", english: "Frieren" }, coverImage: { large: "https://s4.anilist.co/x.jpg" }, seasonYear: 2023, format: "TV", episodes: 28 }] } } }, "frieren");
@@ -188,6 +240,8 @@ describe("search parsing", () => {
     expect(youtubeId("https://www.youtube.com/shorts/dQw4w9WgXcQ")).toBe("dQw4w9WgXcQ");
     expect(isLink("https://example.com/x")).toBe(true);
     expect(isLink("youtu.be/dQw4w9WgXcQ")).toBe(true);
+    expect(isLink("m.youtube.com/watch?v=dQw4w9WgXcQ")).toBe(true);
+    expect(isLink("music.youtube.com/watch?v=dQw4w9WgXcQ")).toBe(true);
     expect(isLink("project hail mary")).toBe(false);
   });
 });

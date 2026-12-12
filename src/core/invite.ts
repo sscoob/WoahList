@@ -1,7 +1,9 @@
 // Invite codes. A watchlist IS its secret: 16 random bytes.
 // code = base58(secret(16) || checksum(2)). Relay tag and AES key are derived from the secret,
 // so relays only ever see the tag, never anything that can open the data.
-import { b58, unb58, hex, sha256, randomBytes, b64 } from "./crypto";
+import { strToU8 } from "fflate";
+import { b58, unb58, hex, sha256, randomBytes, b64, unb64 } from "./crypto";
+import { COLORS } from "./model";
 
 const LEN = 18;
 
@@ -48,4 +50,40 @@ export async function roomKeys(secret: Uint8Array): Promise<{ tag: string; key: 
 
 export function inviteLink(code: string): string {
   return `${location.origin}${import.meta.env.BASE_URL}#/join/${code}`;
+}
+
+export interface TransferPayload {
+  sk: string;
+  name: string;
+  color: number;
+  codes: string[];
+}
+
+/** Encodes profile + list codes as UTF-8 base64 (backward-compatible with ASCII WLT1 codes). */
+export function encodeTransfer(p: TransferPayload): string {
+  return "WLT1." + b64(strToU8(JSON.stringify(p)));
+}
+
+/** Decodes a WLT1 transfer code (handles both UTF-8 and legacy Latin-1 btoa codes). */
+export function decodeTransfer(text: string): TransferPayload | null {
+  try {
+    const raw = text.trim();
+    if (!raw.startsWith("WLT1.")) return null;
+    const encoded = raw.slice(5);
+    const bytes = unb64(encoded);
+    let parsed: { sk?: unknown; name?: unknown; color?: unknown; codes?: unknown };
+    try {
+      parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    } catch {
+      parsed = JSON.parse(atob(encoded));
+    }
+    const name = typeof parsed.name === "string" ? parsed.name.trim().slice(0, 32) : "";
+    if (typeof parsed.sk !== "string" || !/^[0-9a-f]{64}$/.test(parsed.sk) || !name) return null;
+    const color =
+      typeof parsed.color === "number" && Number.isInteger(parsed.color) && parsed.color >= 0 && parsed.color < COLORS.length ? parsed.color : 0;
+    const codes = Array.isArray(parsed.codes) ? parsed.codes.filter((c): c is string => typeof c === "string") : [];
+    return { sk: parsed.sk, name, color, codes };
+  } catch {
+    return null;
+  }
 }

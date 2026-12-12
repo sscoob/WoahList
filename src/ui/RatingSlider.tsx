@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
+import { Minus, Plus } from "lucide-preact";
 import { RATING_MAX, RATING_MIN, ratingColor, ratingLabel } from "../core/model";
 import { sfx } from "../core/sfx";
 import { centerOf, confetti, cx } from "./common";
@@ -70,6 +71,15 @@ export function RatingSlider({ value, onCommit }: { value: number | null; onComm
     commit(v);
   };
 
+  const jump = (v: number) => {
+    set(v);
+    commit(v);
+  };
+  const step = (delta: -1 | 1) => {
+    const base = live === null ? (delta > 0 ? 5 : 4) : live + delta;
+    jump(Math.max(RATING_MIN, Math.min(RATING_MAX, base)));
+  };
+
   const pct = live === null ? null : ((live - RATING_MIN) / SPAN) * 100;
   const zeroPct = (-RATING_MIN / SPAN) * 100;
   const tenPct = ((10 - RATING_MIN) / SPAN) * 100;
@@ -87,18 +97,39 @@ export function RatingSlider({ value, onCommit }: { value: number | null; onComm
         <div class="rate-label" style={{ color }} key={live === null ? "none" : ratingLabel(live)}>
           {live === null ? "Drag or tap to rate" : ratingLabel(live)}
         </div>
-        {value !== null && (
+        <div class="rate-controls">
           <button
-            class="link-btn rate-clear"
-            onClick={() => {
-              setLive(null);
-              onCommit(null);
-              sfx.unpop();
-            }}
+            type="button"
+            class="rate-step"
+            aria-label="Decrease rating"
+            disabled={live !== null && live <= RATING_MIN}
+            onClick={() => step(-1)}
           >
-            Clear
+            <Minus size={14} />
           </button>
-        )}
+          <button
+            type="button"
+            class="rate-step"
+            aria-label="Increase rating"
+            disabled={live !== null && live >= RATING_MAX}
+            onClick={() => step(1)}
+          >
+            <Plus size={14} />
+          </button>
+          {value !== null && (
+            <button
+              type="button"
+              class="link-btn rate-clear"
+              onClick={() => {
+                setLive(null);
+                onCommit(null);
+                sfx.unpop();
+              }}
+            >
+              Clear
+            </button>
+          )}
+        </div>
       </div>
       <div
         class={cx("rate-track", dragging && "is-dragging")}
@@ -133,10 +164,10 @@ export function RatingSlider({ value, onCommit }: { value: number | null; onComm
         {pct !== null && <span class="rate-thumb" style={{ left: `${pct}%`, "--tc": color }} />}
       </div>
       <div class="rate-scale">
-        <span>-10</span>
-        <span style={{ left: `${zeroPct}%` }}>0</span>
-        <span style={{ left: `${tenPct}%` }}>10</span>
-        <span class="rate-eleven">11</span>
+        <button type="button" onClick={() => jump(RATING_MIN)}>-10</button>
+        <button type="button" style={{ left: `${zeroPct}%` }} onClick={() => jump(0)}>0</button>
+        <button type="button" class="rate-ten-label" style={{ left: `${tenPct}%` }} onClick={() => jump(10)}>10</button>
+        <button type="button" class="rate-eleven" onClick={() => jump(RATING_MAX)}>11</button>
       </div>
     </div>
   );

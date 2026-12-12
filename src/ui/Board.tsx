@@ -1,11 +1,11 @@
-import { useRef, useState } from "preact/hooks";
-import { CircleCheck, CircleDashed, CirclePlay, ListOrdered, Plus } from "lucide-preact";
-import { openModal, useApp } from "../core/store";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { ArrowUpDown, ChevronDown, CircleCheck, CircleDashed, CirclePlay, Dices, ListOrdered, Plus } from "lucide-preact";
+import { openModal, toast, useApp } from "../core/store";
 import { reorderNext, setStatus } from "../core/engine";
-import { KIND_LABEL, STATUS_INFO, colorOf, type Status } from "../core/model";
+import { KIND_LABEL, STATUS_INFO, colorOf, type Kind, type Status } from "../core/model";
 import type { Item, RoomView } from "../core/crdt";
 import { sfx } from "../core/sfx";
-import { Empty, KindIcon, Poster, RatingChip, centerOf, confetti, cx, tip, useFlip } from "./common";
+import { Empty, KindIcon, Poster, RatingChip, centerOf, confetti, cx, reduceMotion, tip, useFlip } from "./common";
 
 const MOVE_ICON: Record<Status, typeof ListOrdered> = {
   next: ListOrdered,
@@ -13,6 +13,8 @@ const MOVE_ICON: Record<Status, typeof ListOrdered> = {
   backlog: CircleDashed,
   done: CircleCheck,
 };
+
+type SortKey = "default" | "rating" | "year" | "az";
 
 export function moveItem(tag: string, item: Item, st: Status, from?: Element | null) {
   if (item.status.st === st) return;
@@ -28,13 +30,78 @@ export function moveItem(tag: string, item: Item, st: Status, from?: Element | n
 
 export function Board({ tag, view, status, filter }: { tag: string; view: RoomView; status: Status; filter: string }) {
   const items = view.byStatus[status];
-  const f = filter.trim().toLowerCase();
-  const shown = f ? items.filter((i) => i.title.toLowerCase().includes(f)) : items;
+  const [kind, setKind] = useState<Kind | "all">("all");
+  const [sort, setSort] = useState<SortKey>("default");
+  const [spotId, setSpotId] = useState<string | null>(null);
+  const [picking, setPicking] = useState(false);
+  const pickTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const gridRef = useRef<HTMLDivElement>(null);
   const [dragId, setDragId] = useState<string | null>(null);
   const [dropAt, setDropAt] = useState<string | null | undefined>(undefined);
   const synced = useApp((s) => s.synced[tag]);
-  useFlip(gridRef);
+
+  const kinds = useMemo(() => {
+    const present = new Set<Kind>();
+    for (const it of items) present.add(it.kind);
+    return [...present];
+  }, [items]);
+
+  // Reset kind filter if that kind disappears from this channel.
+  useEffect(() => {
+    if (kind !== "all" && !kinds.includes(kind)) setKind("all");
+  }, [kinds, kind]);
+
+  useEffect(() => {
+    return () => {
+      for (const t of pickTimers.current) clearTimeout(t);
+    };
+  }, []);
+
+  const f = filter.trim().toLowerCase();
+  const shown = useMemo(() => {
+    let list = items;
+    if (kind !== "all") list = list.filter((i) => i.kind === kind);
+    if (f) list = list.filter((i) => i.title.toLowerCase().includes(f));
+    if (sort === "default") return list;
+    const copy = [...list];
+    if (sort === "rating") copy.sort((a, b) => (b.avg ?? -999) - (a.avg ?? -999) || a.title.localeCompare(b.title));
+    else if (sort === "year") copy.sort((a, b) => (b.year ?? -1) - (a.year ?? -1) || a.title.localeCompare(b.title));
+    else if (sort === "az") copy.sort((a, b) => a.title.localeCompare(b.title));
+    return copy;
+  }, [items, kind, f, sort]);
+
+  useFlip(gridRef, shown.map((i) => i.id).join(","));
+
+  const pickRandom = () => {
+    if (picking || shown.length < 2) return;
+    for (const t of pickTimers.current) clearTimeout(t);
+    pickTimers.current = [];
+    const winner = shown[Math.floor(Math.random() * shown.length)];
+    if (reduceMotion()) {
+      sfx.success();
+      openModal({ type: "item", id: winner.id });
+      toast(`Random pick: ${winner.title}`, { kind: "ok" });
+      return;
+    }
+    setPicking(true);
+    const steps = 6;
+    for (let s = 0; s < steps; s++) {
+      const t = setTimeout(() => {
+        const candidate = s === steps - 1 ? winner : shown[Math.floor(Math.random() * shown.length)];
+        setSpotId(candidate.id);
+        sfx.tick(s * 2 - 2);
+      }, s * 75);
+      pickTimers.current.push(t);
+    }
+    const end = setTimeout(() => {
+      setPicking(false);
+      setSpotId(null);
+      sfx.success();
+      openModal({ type: "item", id: winner.id });
+      toast(`Random pick: ${winner.title}`, { kind: "ok" });
+    }, steps * 75 + 140);
+    pickTimers.current.push(end);
+  };
 
   if (!items.length) {
     if (!synced && !view.items.length)
@@ -56,40 +123,126 @@ export function Board({ tag, view, status, filter }: { tag: string; view: RoomVi
       </Empty>
     );
   }
-  if (!shown.length) return <Empty title="No matches" text={`Nothing here matches “${filter}”.`} />;
 
-  const canDrag = status === "next" && !f;
+  const canDrag = status === "next" && !f && kind === "all" && sort === "default";
+  const canPick = (status === "next" || status === "backlog") && shown.length >= 2;
+  const showTools = items.length >= 2;
+
+  const commitDrop = () => {
+    if (dragId && dropAt !== undefined && dropAt !== dragId) {
+      reorderNext(tag, dragId, dropAt);
+      sfx.pop();
+    }
+    setDragId(null);
+    setDropAt(undefined);
+  };
 
   return (
-    <div class="grid" ref={gridRef} key={status}>
-      {shown.map((item, i) => (
-        <Card
-          key={item.id}
-          tag={tag}
-          item={item}
-          index={i}
-          view={view}
-          rank={status === "next" ? i + 1 : undefined}
-          draggable={canDrag}
-          dragging={dragId === item.id}
-          dropBefore={canDrag && dragId !== null && dropAt === item.id && dragId !== item.id}
-          onDragStart={() => setDragId(item.id)}
-          onDragOver={(before) => setDropAt(before ? item.id : shown[i + 1]?.id ?? null)}
-          onDrop={() => {
-            if (dragId && dropAt !== undefined && dropAt !== dragId) {
-              reorderNext(tag, dragId, dropAt);
-              sfx.pop();
-            }
-            setDragId(null);
-            setDropAt(undefined);
+    <>
+      {showTools && (
+        <div class="board-tools">
+          {kinds.length >= 2 && (
+            <div class="chips board-kinds" role="group" aria-label="Filter by type">
+              <button
+                class={cx("chip", kind === "all" && "is-on")}
+                onClick={() => {
+                  sfx.tap();
+                  setKind("all");
+                }}
+              >
+                All
+              </button>
+              {kinds.map((k) => (
+                <button
+                  key={k}
+                  class={cx("chip", kind === k && "is-on")}
+                  onClick={() => {
+                    sfx.tap();
+                    setKind(kind === k ? "all" : k);
+                  }}
+                >
+                  <KindIcon kind={k} size={13} />
+                  {KIND_LABEL[k]}
+                </button>
+              ))}
+            </div>
+          )}
+          <div class="board-right">
+            {canPick && (
+              <button class="chip chip--pick" disabled={picking} onClick={pickRandom} {...tip("Pick a random title to watch")}>
+                <Dices size={14} class={cx(picking && "spin")} />
+                Pick one
+              </button>
+            )}
+            <label class="sort-wrap" {...tip("Sort order")}>
+              <ArrowUpDown size={13} />
+              <select
+                class="sort-select"
+                aria-label="Sort order"
+                value={sort}
+                onChange={(e) => {
+                  sfx.tap();
+                  setSort((e.target as HTMLSelectElement).value as SortKey);
+                }}
+              >
+                <option value="default">{status === "next" ? "Queue order" : "Recent"}</option>
+                <option value="rating">Highest rated</option>
+                <option value="year">Newest year</option>
+                <option value="az">A–Z</option>
+              </select>
+              <ChevronDown size={13} class="sort-chev" />
+            </label>
+          </div>
+        </div>
+      )}
+      {!shown.length ? (
+        <Empty
+          title="No matches"
+          text={f ? `Nothing here matches “${filter}”.` : `No ${KIND_LABEL[kind as Kind].toLowerCase()} titles here.`}
+        >
+          {kind !== "all" && (
+            <button class="btn btn--ghost btn--sm" onClick={() => setKind("all")}>
+              Show all
+            </button>
+          )}
+        </Empty>
+      ) : (
+        <div
+          class="grid"
+          ref={gridRef}
+          key={status}
+          onDragOver={(e) => canDrag && e.preventDefault()}
+          onDrop={(e) => {
+            if (!canDrag) return;
+            e.preventDefault();
+            commitDrop();
           }}
-          onDragEnd={() => {
-            setDragId(null);
-            setDropAt(undefined);
-          }}
-        />
-      ))}
-    </div>
+        >
+          {shown.map((item, i) => (
+            <Card
+              key={item.id}
+              tag={tag}
+              item={item}
+              index={i}
+              view={view}
+              rank={canDrag ? i + 1 : undefined}
+              draggable={canDrag}
+              dragging={dragId === item.id}
+              spotlight={spotId === item.id}
+              dropBefore={canDrag && dragId !== null && dropAt === item.id && dragId !== item.id}
+              dropAfter={canDrag && dragId !== null && dropAt === null && i === shown.length - 1 && dragId !== item.id}
+              onDragStart={() => setDragId(item.id)}
+              onDragOver={(before) => setDropAt(before ? item.id : shown[i + 1]?.id ?? null)}
+              onDrop={commitDrop}
+              onDragEnd={() => {
+                setDragId(null);
+                setDropAt(undefined);
+              }}
+            />
+          ))}
+        </div>
+      )}
+    </>
   );
 }
 
@@ -101,7 +254,9 @@ function Card(props: {
   rank?: number;
   draggable: boolean;
   dragging: boolean;
+  spotlight: boolean;
   dropBefore: boolean;
+  dropAfter: boolean;
   onDragStart: () => void;
   onDragOver: (before: boolean) => void;
   onDrop: () => void;
@@ -113,12 +268,16 @@ function Card(props: {
   const raters = Object.keys(item.ratings);
   const count = raters.length;
   const ref = useRef<HTMLDivElement>(null);
+  const moving = useRef(false);
+  const moveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  useEffect(() => () => clearTimeout(moveTimer.current), []);
 
   return (
     <div
       ref={ref}
       data-flip={item.id}
-      class={cx("card", props.dragging && "is-dragging", props.dropBefore && "is-drop")}
+      class={cx("card", count > 0 && "card--rated", props.dragging && "is-dragging", props.dropBefore && "is-drop", props.dropAfter && "is-drop-after", props.spotlight && "is-spot")}
       style={{ "--i": Math.min(props.index, 14) }}
       draggable={props.draggable}
       onDragStart={(e) => {
@@ -133,7 +292,9 @@ function Card(props: {
         props.onDragOver(e.clientX < r.left + r.width / 2);
       }}
       onDrop={(e) => {
+        if (!props.draggable) return;
         e.preventDefault();
+        e.stopPropagation();
         props.onDrop();
       }}
       onDragEnd={props.onDragEnd}
@@ -182,15 +343,17 @@ function Card(props: {
                 {...tip("Move to " + STATUS_INFO[st].label)}
                 onClick={(e) => {
                   e.stopPropagation();
+                  if (moving.current) return;
+                  moving.current = true;
                   const el = ref.current;
-                  if (el && el.animate) {
+                  if (el && el.animate && !reduceMotion()) {
                     el.animate([{ transform: "none", opacity: 1 }, { transform: "scale(.88)", opacity: 0 }], { duration: 180, easing: "ease-in", fill: "forwards" });
-                    setTimeout(() => moveItem(tag, item, st), 150);
+                    moveTimer.current = setTimeout(() => moveItem(tag, item, st), 150);
                     if (st === "done") {
                       const c = centerOf(el);
                       confetti(c.x, c.y, 14);
                     }
-                  } else moveItem(tag, item, st);
+                  } else moveItem(tag, item, st, el);
                 }}
               >
                 <I size={15} />

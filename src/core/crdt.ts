@@ -148,6 +148,37 @@ export function putWinner(win: Map<string, Winner>, key: string, v: unknown, t: 
   if (!cur || t > cur.t || (t === cur.t && by > cur.by)) win.set(key, { v, t, by });
 }
 
+/**
+ * Computes queue `q` updates to move `id` right before `beforeId` (or to the end when null).
+ * Returns [] if the target no longer exists or nothing changes. Rebalances if float precision collapses.
+ */
+export function computeNextOrder(
+  list: { id: string; q: number }[],
+  id: string,
+  beforeId: string | null,
+  now = Date.now(),
+): { id: string; q: number }[] {
+  if (beforeId === id) return [];
+  const rest = list.filter((x) => x.id !== id);
+  const idx = beforeId === null ? rest.length : rest.findIndex((x) => x.id === beforeId);
+  if (idx < 0) return [];
+  const prev = rest[idx - 1];
+  const next = rest[idx];
+  let q: number;
+  if (!prev && !next) q = now;
+  else if (!prev) q = next.q - 1000;
+  else if (!next) q = prev.q + 1000;
+  else {
+    q = (prev.q + next.q) / 2;
+    if (!(q > prev.q && q < next.q)) {
+      const ordered = [...rest.slice(0, idx), { id, q: 0 }, ...rest.slice(idx)];
+      const base = Math.min(prev.q, now) - ordered.length * 1000;
+      return ordered.map((x, i) => ({ id: x.id, q: base + i * 1000 }));
+    }
+  }
+  return [{ id, q }];
+}
+
 // ---------------- view ----------------
 
 export interface Item extends ItemBase {

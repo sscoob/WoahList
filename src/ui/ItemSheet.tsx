@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { ArrowUpToLine, ExternalLink, Pencil, Play, Trash, X } from "lucide-preact";
+import { ArrowDown, ArrowUp, ArrowUpToLine, Check, Copy, ExternalLink, Pencil, Play, Trash, X } from "lucide-preact";
 import { closeModal, toast, useApp } from "../core/store";
-import { editItem, moveToTop, rate, removeItem, restoreItem, setTake, setWatching } from "../core/engine";
+import { editItem, moveInNext, moveToTop, rate, removeItem, restoreItem, setTake, setWatching } from "../core/engine";
 import { KIND_LABEL, STATUSES, STATUS_INFO, colorOf, ratingLabel, type Kind, type Status } from "../core/model";
 import { safeUrl } from "../core/crdt";
-import { prettyHost } from "../core/search";
+import { prettyHost, siteSearchUrl } from "../core/search";
 import { sfx } from "../core/sfx";
-import { Avatar, Poster, RatingChip, KindIcon, cx, timeAgo, tip } from "./common";
+import { Avatar, Poster, RatingChip, KindIcon, cx, timeAgo, tip, useActiveRect } from "./common";
 import { RatingSlider } from "./RatingSlider";
 import { moveItem } from "./Board";
 
@@ -16,13 +16,12 @@ export function ItemSheet({ id }: { id: string }) {
   const me = useApp((s) => s.me);
   const item = view?.byId.get(id);
   const [editing, setEditing] = useState(false);
+  const [copiedTitle, setCopiedTitle] = useState(false);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const segRef = useRef<HTMLDivElement>(null);
-  const [seg, setSeg] = useState<{ left: number; width: number } | null>(null);
+  const seg = useActiveRect(segRef, ".seg-btn.is-active", [item?.status.st, editing]);
 
-  useEffect(() => {
-    const el = segRef.current?.querySelector<HTMLElement>(".seg-btn.is-active");
-    setSeg(el ? { left: el.offsetLeft, width: el.offsetWidth } : null);
-  }, [item?.status.st, editing]);
+  useEffect(() => () => clearTimeout(copyTimer.current), []);
 
   if (!tag || !view || !item || !me) {
     return (
@@ -43,17 +42,45 @@ export function ItemSheet({ id }: { id: string }) {
   const adder = view.memberMap.get(item.by);
   const mover = view.memberMap.get(item.statusBy);
   const sites = view.sites;
+  const nextList = view.byStatus.next;
+  const nextIdx = item.status.st === "next" ? nextList.findIndex((x) => x.id === item.id) : -1;
 
   const open = (url: string) => {
     setWatching(item.title);
     window.open(url, "_blank", "noopener,noreferrer");
   };
 
+  const copyTitle = async () => {
+    try {
+      await navigator.clipboard.writeText(item.title);
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = item.title;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    }
+    sfx.copy();
+    setCopiedTitle(true);
+    clearTimeout(copyTimer.current);
+    copyTimer.current = setTimeout(() => setCopiedTitle(false), 1500);
+  };
+
+  const bgPoster = item.poster ? item.poster.replace(/["\\]/g, "\\$&") : undefined;
+
   return (
     <div class="sheet">
       <div class="sheet-hero">
-        {item.poster && <div class="sheet-backdrop" style={{ backgroundImage: `url("${item.poster}")` }} />}
-        <button class="icon-btn sheet-close" onClick={closeModal} {...tip("Close")}>
+        {bgPoster && <div class="sheet-backdrop" style={{ backgroundImage: `url("${bgPoster}")` }} />}
+        <button
+          class="icon-btn sheet-close"
+          onClick={() => {
+            sfx.close();
+            closeModal();
+          }}
+          {...tip("Close")}
+        >
           <X size={20} />
         </button>
         <Poster src={item.poster} title={item.title} kind={item.kind} class="sheet-poster" />
@@ -87,6 +114,9 @@ export function ItemSheet({ id }: { id: string }) {
                 <button class="btn btn--ghost btn--sm" onClick={() => setEditing(true)}>
                   <Pencil size={14} /> Edit
                 </button>
+                <button class="icon-btn sheet-copy" onClick={() => void copyTitle()} {...tip(copiedTitle ? "Copied!" : "Copy title")}>
+                  {copiedTitle ? <Check size={15} /> : <Copy size={15} />}
+                </button>
               </div>
             </>
           )}
@@ -109,17 +139,46 @@ export function ItemSheet({ id }: { id: string }) {
           ))}
         </div>
         <div class="sheet-moved">
-          {STATUS_INFO[item.status.st].label} · moved by {mover?.name ?? "someone"} {timeAgo(item.status.at)}
-          {item.status.st === "next" && view.byStatus.next[0]?.id !== item.id && (
-            <button
-              class="link-btn"
-              onClick={() => {
-                moveToTop(tag, item.id);
-                sfx.pop();
-              }}
-            >
-              <ArrowUpToLine size={13} /> Watch this first
-            </button>
+          <span>
+            {STATUS_INFO[item.status.st].label}
+            {nextIdx >= 0 && nextList.length > 1 ? ` #${nextIdx + 1} of ${nextList.length}` : ""} · moved by {mover?.name ?? "someone"} {timeAgo(item.status.at)}
+          </span>
+          {nextIdx >= 0 && nextList.length > 1 && (
+            <span class="sheet-queue-acts">
+              {nextIdx > 0 && (
+                <button
+                  class="link-btn"
+                  onClick={() => {
+                    moveToTop(tag, item.id);
+                    sfx.pop();
+                  }}
+                >
+                  <ArrowUpToLine size={13} /> Watch this first
+                </button>
+              )}
+              <button
+                class="icon-btn icon-btn--xs"
+                disabled={nextIdx <= 0}
+                {...tip("Move earlier in Next Up")}
+                onClick={() => {
+                  moveInNext(tag, item.id, -1);
+                  sfx.tap();
+                }}
+              >
+                <ArrowUp size={13} />
+              </button>
+              <button
+                class="icon-btn icon-btn--xs"
+                disabled={nextIdx >= nextList.length - 1}
+                {...tip("Move later in Next Up")}
+                onClick={() => {
+                  moveInNext(tag, item.id, 1);
+                  sfx.tap();
+                }}
+              >
+                <ArrowDown size={13} />
+              </button>
+            </span>
           )}
         </div>
 
@@ -178,13 +237,21 @@ export function ItemSheet({ id }: { id: string }) {
           <section class="sheet-sec">
             <h4>Watch on</h4>
             <div class="site-chips">
-              {sites.map((s) => (
-                <button key={s.id} class="site-chip" onClick={() => open(s.url)}>
-                  <img src={favicon(s.url)} alt="" width={16} height={16} referrerpolicy="no-referrer" />
-                  {s.name}
-                  <ExternalLink size={12} />
-                </button>
-              ))}
+              {sites.map((s) => {
+                const target = siteSearchUrl(s.url, item.title);
+                return (
+                  <button
+                    key={s.id}
+                    class="site-chip"
+                    onClick={() => open(target.url)}
+                    {...(target.direct ? tip(`Search "${item.title}" on ${s.name}`) : {})}
+                  >
+                    <img src={favicon(s.url)} alt="" width={16} height={16} referrerpolicy="no-referrer" />
+                    {s.name}
+                    <ExternalLink size={12} />
+                  </button>
+                );
+              })}
             </div>
           </section>
         )}
@@ -226,17 +293,27 @@ export function favicon(url: string) {
 function TakeInput({ initial, onSave }: { initial: string; onSave: (t: string) => void }) {
   const [text, setText] = useState(initial);
   const saved = useRef(initial);
+  const textRef = useRef(text);
+  const onSaveRef = useRef(onSave);
+  textRef.current = text;
+  onSaveRef.current = onSave;
+
   useEffect(() => {
     if (document.activeElement?.classList.contains("take-input")) return;
     setText(initial);
     saved.current = initial;
   }, [initial]);
-  const save = () => {
-    const t = text.trim();
+
+  const flush = () => {
+    const t = textRef.current.trim();
     if (t === saved.current) return;
     saved.current = t;
-    onSave(t);
+    onSaveRef.current(t);
   };
+
+  // Never lose a hot take if the user hits Escape or closes the sheet without blurring first.
+  useEffect(() => () => flush(), []);
+
   return (
     <div class="take">
       <input
@@ -245,7 +322,7 @@ function TakeInput({ initial, onSave }: { initial: string; onSave: (t: string) =
         maxLength={280}
         placeholder="Your hot take (optional)"
         onInput={(e) => setText((e.target as HTMLInputElement).value)}
-        onBlur={save}
+        onBlur={flush}
         onKeyDown={(e) => {
           if (e.key === "Enter") (e.target as HTMLInputElement).blur();
         }}

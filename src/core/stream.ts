@@ -29,7 +29,7 @@ let native: { w: number; h: number } | null = null;
 
 /** Sizes the capture to the chosen preset while keeping the shared screen/window's own shape. */
 async function fitCapture(video: MediaStreamTrack, o: StreamOpts): Promise<string> {
-  if (!native) {
+  if (!native || o.res === "src") {
     // Browsers start screen captures pre-shrunk (often 1280x720): ask for the real size first.
     await video.applyConstraints({ frameRate: { ideal: o.fps, max: o.fps }, resizeMode: "none" } as MediaTrackConstraints).catch(() => {});
     // Right after the picker the size can be unknown until the first frame arrives.
@@ -206,10 +206,10 @@ export async function startStream(tag: string, opts: StreamOpts): Promise<boolea
     video.contentHint = opts.mode === "text" ? "detail" : "motion";
     label = await fitCapture(video, opts);
   }
-  // They hit the browser's "Stop sharing" while we were still setting up.
-  if (!video || video.readyState === "ended") {
+  // They hit the browser's "Stop sharing" or started another stream while we were still setting up.
+  if (media !== m || !video || video.readyState === "ended") {
     m.getTracks().forEach((t) => t.stop());
-    media = null;
+    if (media === m) media = null;
     return false;
   }
   for (const a of m.getAudioTracks()) a.contentHint = "music";
@@ -334,7 +334,7 @@ async function onJoin(tag: string, from: string, sid: string, vid: string) {
       if (t.kind === "video") await preferCodec(tr);
     }
     await pc.setLocalDescription(await pc.createOffer());
-    await tune(pc, st.opts);
+    await tune(pc, app.get().stream?.opts ?? st.opts);
     await gathered(pc);
     if (peers.get(vid) !== p) return;
     p.offer = pc.localDescription!.sdp;
@@ -346,10 +346,10 @@ async function onJoin(tag: string, from: string, sid: string, vid: string) {
   }
 }
 
-async function onAnswer(tag: string, sid: string, vid: string, sdp: string) {
+async function onAnswer(tag: string, from: string, sid: string, vid: string, sdp: string) {
   const st = app.get().stream;
   const p = peers.get(vid);
-  if (!st || st.tag !== tag || st.sid !== sid || !p || p.pc.signalingState !== "have-local-offer") return;
+  if (!st || st.tag !== tag || st.sid !== sid || !p || p.pub !== from || p.pc.signalingState !== "have-local-offer") return;
   try {
     const h = media?.getVideoTracks()[0]?.getSettings().height ?? 1080;
     await p.pc.setRemoteDescription({ type: "answer", sdp: tuneAnswer(sdp, startKbpsFor(targetBitrate(h, st.opts.fps))) });
@@ -458,6 +458,7 @@ function ended() {
 export function leaveWatch(silent = false) {
   const v = app.get().viewing;
   if (!v) return;
+  if (typeof document !== "undefined" && document.pictureInPictureElement) void document.exitPictureInPicture().catch(() => {});
   if (watchLink) void sendSignal(v.tag, { k: "bye", sid: v.sid, vid: v.vid });
   stopWatchLink();
   remote?.getTracks().forEach((t) => t.stop());
@@ -475,10 +476,10 @@ export function retryWatch() {
   watch(v.tag, v.pub);
 }
 
-async function onOffer(tag: string, sid: string, vid: string, sdp: string) {
+async function onOffer(tag: string, from: string, sid: string, vid: string, sdp: string) {
   const v = app.get().viewing;
   const link = watchLink;
-  if (!v || !link || v.tag !== tag || v.sid !== sid || v.vid !== vid) return;
+  if (!v || !link || v.tag !== tag || v.pub !== from || v.sid !== sid || v.vid !== vid) return;
   if (link.pc.remoteDescription) {
     // Duplicate offer: our answer may have been lost.
     if (answerSdp) void sendSignal(tag, { k: "answer", sid, vid, sdp: answerSdp });
@@ -527,28 +528,28 @@ onSignal((tag, from, m) => {
     case "join":
       return void onJoin(tag, from, sid, vid);
     case "answer":
-      if (okSdp) void onAnswer(tag, sid, vid, sdp as string);
+      if (okSdp) void onAnswer(tag, from, sid, vid, sdp as string);
       return;
     case "offer":
-      if (okSdp) void onOffer(tag, sid, vid, sdp as string);
+      if (okSdp) void onOffer(tag, from, sid, vid, sdp as string);
       return;
     case "ice": {
       const c = cleanCands(m.c);
       if (!c.length) return;
       if (st?.tag === tag && st.sid === sid) {
         const p = peers.get(vid);
-        if (p) addIce(p, c);
-      } else if (v && watchLink && v.tag === tag && v.sid === sid && v.vid === vid) addIce(watchLink, c);
+        if (p && p.pub === from) addIce(p, c);
+      } else if (v && watchLink && v.tag === tag && v.pub === from && v.sid === sid && v.vid === vid) addIce(watchLink, c);
       return;
     }
     case "bye":
       if (st?.tag === tag && st.sid === sid) {
         const p = peers.get(vid);
-        if (p) dropPeer(p);
-      } else if (v?.tag === tag && v.sid === sid && v.vid === vid) ended();
+        if (p && p.pub === from) dropPeer(p);
+      } else if (v?.tag === tag && v.pub === from && v.sid === sid && v.vid === vid) ended();
       return;
     case "full":
-      if (v?.tag === tag && v.sid === sid && v.vid === vid) fail(`This stream is full (${MAX_VIEWERS} viewers max).`);
+      if (v?.tag === tag && v.pub === from && v.sid === sid && v.vid === vid) fail(`This stream is full (${MAX_VIEWERS} viewers max).`);
       return;
   }
 });
@@ -559,14 +560,17 @@ onSignal((tag, from, m) => {
 const announced = new Set<string>();
 const bootAt = Date.now();
 let lastPresence: unknown = null;
+let lastTick = 0;
 
 app.sub(() => {
   const s = app.get();
   // Left the list: stop streaming / watching there.
   if (s.stream && !s.order.includes(s.stream.tag)) stopStream(true);
   if (s.viewing && !s.order.includes(s.viewing.tag)) leaveWatch(true);
-  if (s.presence === lastPresence) return;
+  if (s.presence === lastPresence && s.tick === lastTick) return;
+  const presenceChanged = s.presence !== lastPresence;
   lastPresence = s.presence;
+  lastTick = s.tick;
   const now = Date.now();
 
   const v = s.viewing;
@@ -574,6 +578,7 @@ app.sub(() => {
     const p = s.presence[v.tag]?.[v.pub];
     if (!p || !isOnline(p, now) || p.live?.sid !== v.sid) ended();
   }
+  if (!presenceChanged) return;
 
   for (const [tag, people] of Object.entries(s.presence)) {
     for (const [pub, p] of Object.entries(people)) {

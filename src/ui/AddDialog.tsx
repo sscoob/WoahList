@@ -28,12 +28,16 @@ export function AddDialog({ initialQuery }: { initialQuery?: string }) {
     const query = q.trim();
     if (!query) {
       setResults([]);
+      setFailed([]);
       setLoading(false);
       setSearched("");
       return;
     }
     const ctrl = new AbortController();
     setLoading(true);
+    setResults([]);
+    setFailed([]);
+    setSearched("");
     const t = setTimeout(
       async () => {
         try {
@@ -64,8 +68,8 @@ export function AddDialog({ initialQuery }: { initialQuery?: string }) {
   const custom: Result | null = useMemo(() => {
     const t = searched.trim();
     if (!t || isLink(t)) return null;
-    const src = "custom:" + norm(t);
-    return { id: idFor(src), src, title: t, kind: "other", source: "Your entry", score: 0, sub: "Add it as typed" };
+    const src = "custom:" + (norm(t) || t.toLowerCase());
+    return { id: idFor(src), src, title: t, kind: "other", source: "Your entry", score: 0 };
   }, [searched]);
 
   const rows = custom ? [...results, custom] : results;
@@ -88,11 +92,11 @@ export function AddDialog({ initialQuery }: { initialQuery?: string }) {
 
   const submit = () => {
     if (!tag || !picked.size) return;
-    const list = [...picked.values()];
-    const n = addResults(tag, list, target);
+    const fresh = [...picked.values()].filter((r) => !view?.byId.has(r.id));
+    const n = addResults(tag, fresh, target);
     if (n) {
       sfx.success();
-      toast(n === 1 ? `Added ${list[0].title} to ${STATUS_INFO[target].label}` : `Added ${n} titles to ${STATUS_INFO[target].label}`, { kind: "ok" });
+      toast(n === 1 ? `Added ${fresh[0].title} to ${STATUS_INFO[target].label}` : `Added ${n} titles to ${STATUS_INFO[target].label}`, { kind: "ok" });
       if (app.get().channel !== target && (STATUSES as string[]).includes(app.get().channel)) app.set({ channel: target });
     }
     closeModal();
@@ -107,7 +111,7 @@ export function AddDialog({ initialQuery }: { initialQuery?: string }) {
       setCursor((c) => Math.max(0, c - 1));
     } else if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) {
       e.preventDefault();
-      if (rows[cursor]) toggle(rows[cursor]);
+      if (rows[cursor] && searched === q.trim()) toggle(rows[cursor]);
     }
   };
 
@@ -150,6 +154,16 @@ export function AddDialog({ initialQuery }: { initialQuery?: string }) {
             </button>
           )}
         </div>
+        <button
+          class="icon-btn only-mobile add-close"
+          aria-label="Close"
+          onClick={() => {
+            sfx.close();
+            closeModal();
+          }}
+        >
+          <X size={20} />
+        </button>
       </div>
 
       <div class="add-list" ref={listRef}>
@@ -183,7 +197,7 @@ export function AddDialog({ initialQuery }: { initialQuery?: string }) {
           const on = picked.has(r.id);
           return (
             <button
-              key={r.id + i}
+              key={r.src}
               class={cx("res", on && "is-on", isIn && "is-in", i === cursor && "is-cursor", r === custom && "res--custom")}
               style={{ "--i": Math.min(i, 12) }}
               onClick={() => toggle(r)}
@@ -205,7 +219,7 @@ export function AddDialog({ initialQuery }: { initialQuery?: string }) {
                 </div>
                 <div class="res-sub">
                   {r !== custom && <KindIcon kind={r.kind} size={12} />}
-                  <span>{r.sub || r.source}</span>
+                  <span>{r === custom ? "Add it as typed" : r.sub || r.source}</span>
                 </div>
               </div>
               {isIn ? <span class="pill">In list</span> : r !== custom && <span class="res-src">{r.source}</span>}
@@ -217,6 +231,17 @@ export function AddDialog({ initialQuery }: { initialQuery?: string }) {
         )}
         {!loading && failed.length > 0 && results.length > 0 && <p class="add-warn">{failed.join(" and ")} didn't answer, so some results may be missing.</p>}
       </div>
+
+      {picked.size > 0 && (
+        <div class="add-picked" aria-label="Selected titles">
+          {[...picked.values()].map((r) => (
+            <button key={r.id} class="chip is-on add-pick" onClick={() => toggle(r)} {...tip(`Remove ${r.title}`)}>
+              <span>{r.title}</span>
+              <X size={12} />
+            </button>
+          ))}
+        </div>
+      )}
 
       <div class="add-foot">
         <div class="add-target">

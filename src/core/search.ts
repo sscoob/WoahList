@@ -40,9 +40,9 @@ export const norm = (s: string) =>
   s
     .toLowerCase()
     .normalize("NFKD")
-    .replace(/[̀-ͯ]/g, "")
+    .replace(/[\u0300-\u036f]/g, "")
     .replace(/&/g, "and")
-    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
 
 const yearOf = (s: string | undefined | null) => {
@@ -212,7 +212,8 @@ async function anilist(q: string, signal: AbortSignal): Promise<Result[]> {
 
 // ---------- links ----------
 export function isLink(q: string) {
-  return /^https?:\/\/\S+$/i.test(q.trim()) || /^(www\.|youtu\.be\/|youtube\.com\/)\S+$/i.test(q.trim());
+  const t = q.trim();
+  return /^https?:\/\/\S+$/i.test(t) || /^(www\.|(?:m\.|music\.)?youtube\.com\/|youtu\.be\/)\S+$/i.test(t);
 }
 
 export function youtubeId(url: string): string | null {
@@ -234,6 +235,33 @@ export function prettyHost(url: string) {
   } catch {
     return url;
   }
+}
+
+const SITE_SEARCH: [RegExp, (q: string) => string][] = [
+  [/(^|\.)youtube\.com$/, (q) => `https://www.youtube.com/results?search_query=${q}`],
+  [/(^|\.)netflix\.com$/, (q) => `https://www.netflix.com/search?q=${q}`],
+  [/(^|\.)primevideo\.com$/, (q) => `https://www.primevideo.com/search/ref=atv_nb_sr?phrase=${q}`],
+  [/(^|\.)crunchyroll\.com$/, (q) => `https://www.crunchyroll.com/search?q=${q}`],
+  [/(^|\.)disneyplus\.com$/, (q) => `https://www.disneyplus.com/search?q=${q}`],
+  [/(^|\.)max\.com$/, (q) => `https://play.max.com/search?q=${q}`],
+  [/(^|\.)hulu\.com$/, (q) => `https://www.hulu.com/search?q=${q}`],
+  [/(^|\.)tv\.apple\.com$/, (q) => `https://tv.apple.com/search?term=${q}`],
+  [/(^|\.)imdb\.com$/, (q) => `https://www.imdb.com/find/?q=${q}`],
+  [/(^|\.)letterboxd\.com$/, (q) => `https://letterboxd.com/search/${q}/`],
+  [/(^|\.)anilist\.co$/, (q) => `https://anilist.co/search/anime?search=${q}`],
+  [/(^|\.)myanimelist\.net$/, (q) => `https://myanimelist.net/search/all?q=${q}`],
+  [/(^|\.)twitch\.tv$/, (q) => `https://www.twitch.tv/search?term=${q}`],
+  [/(^|\.)bilibili\.tv$/, (q) => `https://www.bilibili.tv/en/search-result?q=${q}`],
+];
+
+/** For known streaming sites, builds a direct search link for the title; otherwise returns the site's own URL. */
+export function siteSearchUrl(siteUrl: string, title: string): { url: string; direct: boolean } {
+  const host = prettyHost(siteUrl).toLowerCase();
+  const q = encodeURIComponent(title.trim());
+  if (q) {
+    for (const [re, build] of SITE_SEARCH) if (re.test(host)) return { url: build(q), direct: true };
+  }
+  return { url: siteUrl, direct: false };
 }
 
 async function resolveLink(raw: string, signal: AbortSignal): Promise<Result[]> {
@@ -276,14 +304,20 @@ export interface SearchOutcome {
 
 export function combine(lists: Result[][]): Result[] {
   const all = lists.flat().sort((a, b) => b.score - a.score);
-  const seen = new Map<string, Result>();
+  const seen = new Map<string, Result[]>();
   const out: Result[] = [];
   for (const r of all) {
-    const key = norm(r.title);
-    const prev = seen.get(key);
+    const key = norm(r.title) || r.title.trim().toLowerCase();
+    const prevs = seen.get(key);
     // Same title + same year (or a missing year) from two sources: keep the better one only.
-    if (prev && (prev.kind === r.kind || (prev.kind === "show" && r.kind === "anime") || (prev.kind === "anime" && r.kind === "show")) && (!prev.year || !r.year || prev.year === r.year)) continue;
-    seen.set(key, r);
+    const dup = prevs?.some(
+      (prev) =>
+        (prev.kind === r.kind || (prev.kind === "show" && r.kind === "anime") || (prev.kind === "anime" && r.kind === "show")) &&
+        (!prev.year || !r.year || prev.year === r.year),
+    );
+    if (dup) continue;
+    if (prevs) prevs.push(r);
+    else seen.set(key, [r]);
     out.push(r);
   }
   return out.slice(0, 24);

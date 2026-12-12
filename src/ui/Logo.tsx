@@ -31,16 +31,20 @@ export function Logo({ size = 48, track = true, surprised = false }: { size?: nu
 
   useEffect(() => {
     if (reduceMotion()) return;
-    let t: ReturnType<typeof setTimeout>;
+    let t: ReturnType<typeof setTimeout> | undefined;
+    let t2: ReturnType<typeof setTimeout> | undefined;
     const loop = () => {
       t = setTimeout(() => {
         setBlink(true);
-        setTimeout(() => setBlink(false), 140);
+        t2 = setTimeout(() => setBlink(false), 140);
         loop();
       }, 2500 + Math.random() * 4500);
     };
     loop();
-    return () => clearTimeout(t);
+    return () => {
+      clearTimeout(t);
+      clearTimeout(t2);
+    };
   }, []);
 
   const eyeRy = surprised ? 66 : 60;

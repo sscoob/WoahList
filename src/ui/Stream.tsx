@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { ComponentChildren } from "preact";
 import {
   ArrowLeft,
   Expand,
@@ -41,7 +40,7 @@ import {
   watch,
   type Stats,
 } from "../core/stream";
-import { Avatar, Empty, cx, tip } from "./common";
+import { Avatar, DlgHead, Empty, cx, tip } from "./common";
 
 // ---------- helpers ----------
 export interface LiveEntry {
@@ -241,7 +240,7 @@ function MyStream({ view }: { view: RoomView }) {
     const s = localMedia()?.getVideoTracks()[0]?.getSettings();
     if (s?.width && s.height) setBox({ w: s.width, h: s.height });
   }, [stream.opts, stream.label, now - (now % 5000)]);
-  const viewers = stream.viewers.map((p) => view.memberMap.get(p)).filter(Boolean);
+  const viewers = stream.viewers.map((p) => view.memberMap.get(p) ?? { pub: p, name: "Someone", color: 0 });
   const o = stream.opts;
   const parts = statLine(stats, "out");
   return (
@@ -427,20 +426,6 @@ function goLive(tag: string) {
   go(tag, "live");
 }
 
-function DlgHead({ title, sub }: { title: string; sub?: ComponentChildren }) {
-  return (
-    <div class="dlg-head">
-      <div>
-        <h2>{title}</h2>
-        {sub && <p>{sub}</p>}
-      </div>
-      <button class="icon-btn" onClick={closeModal} {...tip("Close")}>
-        <X size={20} />
-      </button>
-    </div>
-  );
-}
-
 // ---------- the player ----------
 function useStreamer() {
   const viewing = useApp((s) => s.viewing);
@@ -499,27 +484,53 @@ function Player() {
     else void v.requestPictureInPicture?.().catch(() => {});
   };
 
+  const unmuteDirect = () => {
+    setBlocked(false);
+    const nextVol = vol || 0.6;
+    if (videoRef.current) {
+      videoRef.current.muted = false;
+      videoRef.current.volume = nextVol;
+      void videoRef.current.play().catch(() => {});
+    }
+    updateSettings({ smute: false, svol: nextVol });
+  };
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (app.get().modal || /^(INPUT|TEXTAREA|SELECT)$/.test((e.target as HTMLElement)?.tagName)) return;
-      if (e.key === "f" && !e.ctrlKey && !e.metaKey) toggleFull();
-      else if (e.key === "m" && !e.ctrlKey && !e.metaKey) toggleMute();
+      const target = e.target as HTMLElement | null;
+      if (app.get().modal || e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(target?.tagName ?? "") || target?.isContentEditable) return;
+      const k = e.key.toLowerCase();
+      if (k === "f") toggleFull();
+      else if (k === "m") {
+        if (blocked) unmuteDirect();
+        else toggleMute();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [muted, vol]);
+  }, [muted, vol, blocked]);
 
   if (!viewing) return null;
   const phase = viewing.phase;
-  const VolIcon = muted || vol === 0 ? VolumeX : vol < 0.5 ? Volume1 : Volume2;
+  const VolIcon = blocked || muted || vol === 0 ? VolumeX : vol < 0.5 ? Volume1 : Volume2;
   const parts = statLine(stats, "in");
 
   return (
     <div
       ref={wrap}
       class={cx("player", idle && phase === "live" && "is-idle", full && "is-full")}
-      onPointerMove={wake}
-      onPointerDown={wake}
+      onPointerMove={(e) => {
+        if (e.pointerType !== "touch") wake();
+      }}
+      onPointerDown={(e) => {
+        if (e.pointerType === "touch" && !(e.target as HTMLElement).closest(".player-bar, .player-top, .player-unmute, .player-state")) {
+          if (idle) wake();
+          else {
+            clearTimeout(idleTimer.current);
+            setIdle(true);
+          }
+        } else wake();
+      }}
       onDblClick={(e) => (e.target as HTMLElement).closest(".player-bar, .player-top") || toggleFull()}
     >
       <StreamVideo src={remoteMedia()} rev={viewing.rev} muted={muted} volume={vol} videoRef={videoRef} onBlocked={() => setBlocked(true)} />
@@ -562,14 +573,7 @@ function Player() {
       )}
 
       {blocked && phase === "live" && (
-        <button
-          class="player-unmute"
-          onClick={() => {
-            setBlocked(false);
-            updateSettings({ smute: false });
-            void videoRef.current?.play().catch(() => {});
-          }}
-        >
+        <button class="player-unmute" onClick={unmuteDirect}>
           <VolumeX size={18} /> Click for sound
         </button>
       )}
@@ -599,7 +603,11 @@ function Player() {
           <ArrowLeft size={20} />
         </button>
         <div class="pvol">
-          <button class="pbtn" {...tip(muted ? "Unmute (M)" : "Mute (M)")} onClick={toggleMute}>
+          <button
+            class="pbtn"
+            {...tip(blocked || muted ? "Unmute (M)" : "Mute (M)")}
+            onClick={() => (blocked ? unmuteDirect() : toggleMute())}
+          >
             <VolIcon size={20} />
           </button>
           <input
@@ -607,10 +615,17 @@ function Player() {
             min={0}
             max={1}
             step={0.02}
-            value={muted ? 0 : vol}
+            value={blocked || muted ? 0 : vol}
             aria-label="Volume"
-            style={{ "--p": `${(muted ? 0 : vol) * 100}%` }}
-            onInput={(e) => setVol(Number((e.target as HTMLInputElement).value))}
+            style={{ "--p": `${(blocked || muted ? 0 : vol) * 100}%` }}
+            onInput={(e) => {
+              const next = Number((e.target as HTMLInputElement).value);
+              if (blocked) {
+                setBlocked(false);
+                if (videoRef.current) videoRef.current.muted = next === 0;
+              }
+              setVol(next);
+            }}
           />
         </div>
         <span class="pspacer" />
@@ -638,7 +653,7 @@ export function MiniPlayer() {
   const { viewing, name, color } = useStreamer();
   const active = useApp((s) => s.active);
   const channel = useApp((s) => s.channel);
-  const { vol, muted } = useVolume();
+  const { vol, muted, toggleMute } = useVolume();
   if (!viewing || (active === viewing.tag && channel === "live")) return null;
   const open = () => {
     sfx.tap();
@@ -655,6 +670,9 @@ export function MiniPlayer() {
         <b>{name}</b>
         {viewing.phase === "live" && <LivePill small />}
         <span class="pspacer" />
+        <button class="pbtn pbtn--sm" {...tip(muted ? "Unmute" : "Mute")} onClick={toggleMute}>
+          {muted || vol === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
+        </button>
         <button class="pbtn pbtn--sm" {...tip("Open")} onClick={open}>
           <Expand size={16} />
         </button>

@@ -1,6 +1,16 @@
 // Newest first. The first note of the current version shows in the "Updated" toast.
 export const CHANGELOG: { version: string; date: string; notes: string[] }[] = [
   {
+    version: "0.3.0",
+    date: "2026-12-13",
+    notes: [
+      "Sort, filter by type, and a Pick one randomizer when nobody can decide",
+      "Phone comfort: bottom tab bar, swipe-down sheets, rating +/- buttons, and queue up/down",
+      "Paste any link anywhere, search titles directly on your sites, restore removed titles in Activity, and keyboard shortcuts (?)",
+      "Fixed stream unmute, emoji transfer codes, non-Latin custom titles, mid-stream auto-reloads, and multi-device sync",
+    ],
+  },
+  {
     version: "0.2.0",
     date: "2026-12-12",
     notes: [

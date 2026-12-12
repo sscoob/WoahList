@@ -36,18 +36,35 @@ export function Rail() {
         <Logo size={48} />
       </button>
       <div class="rail-divider" />
-      <div class="rail-list">
+      <div
+        class="rail-list"
+        onDragOver={(e) => drag && e.preventDefault()}
+        onDrop={(e) => {
+          if (!drag || over === null) return;
+          e.preventDefault();
+          const from = order.indexOf(drag);
+          const to = over > from ? over - 1 : over;
+          if (from >= 0 && to !== from) moveRoom(drag, to);
+          setDrag(null);
+          setOver(null);
+        }}
+      >
         {order.map((tag, i) => (
           <RailItem
             key={tag}
             tag={tag}
             active={tag === active}
             dragging={drag === tag}
-            dropBefore={over === i && drag !== null && drag !== tag}
+            dropBefore={over === i && drag !== null && drag !== tag && order[i - 1] !== drag}
+            dropAfter={over === i + 1 && i === order.length - 1 && drag !== null && drag !== tag}
             onDragStart={() => setDrag(tag)}
-            onDragOver={() => setOver(i)}
+            onDragOver={(before) => setOver(before ? i : i + 1)}
             onDrop={() => {
-              if (drag && drag !== tag) moveRoom(drag, i > order.indexOf(drag) ? i - 1 : i);
+              if (drag && over !== null) {
+                const from = order.indexOf(drag);
+                const to = over > from ? over - 1 : over;
+                if (from >= 0 && to !== from) moveRoom(drag, to);
+              }
               setDrag(null);
               setOver(null);
             }}
@@ -80,8 +97,9 @@ function RailItem(props: {
   active: boolean;
   dragging: boolean;
   dropBefore: boolean;
+  dropAfter: boolean;
   onDragStart: () => void;
-  onDragOver: () => void;
+  onDragOver: (before: boolean) => void;
   onDrop: () => void;
   onDragEnd: () => void;
 }) {
@@ -92,14 +110,14 @@ function RailItem(props: {
   const unread = active ? 0 : unreadCount(view, lastRead, me);
   const live = useApp((s) => {
     if (s.stream?.tag === tag) return true;
-    const now = Date.now();
+    const now = Math.max(s.tick, Date.now());
     return Object.entries(s.presence[tag] ?? {}).some(([pub, p]) => pub !== me && !!p.live && isOnline(p, now));
   });
   const name = view?.meta?.name ?? "Loading…";
   const color = colorOf(view?.meta?.color);
   return (
     <div
-      class={cx("rail-item", active && "is-active", unread > 0 && "is-unread", props.dragging && "is-dragging", props.dropBefore && "is-drop")}
+      class={cx("rail-item", active && "is-active", unread > 0 && "is-unread", props.dragging && "is-dragging", props.dropBefore && "is-drop", props.dropAfter && "is-drop-after")}
       draggable
       onDragStart={(e) => {
         e.dataTransfer?.setData("text/plain", tag);
@@ -107,10 +125,12 @@ function RailItem(props: {
       }}
       onDragOver={(e) => {
         e.preventDefault();
-        props.onDragOver();
+        const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+        props.onDragOver(e.clientY < r.top + r.height / 2);
       }}
       onDrop={(e) => {
         e.preventDefault();
+        e.stopPropagation();
         props.onDrop();
       }}
       onDragEnd={props.onDragEnd}
