@@ -3,7 +3,7 @@ import { useEffect, useReducer, useRef } from "preact/hooks";
 import type { RoomView } from "./crdt";
 import type { Status } from "./model";
 
-export type Channel = Status | "sites" | "activity" | "people";
+export type Channel = Status | "live" | "sites" | "activity" | "people";
 
 export interface Me {
   sk: string;
@@ -12,15 +12,63 @@ export interface Me {
   color: number;
 }
 
+export interface StreamOpts {
+  res: "720" | "1080" | "1440" | "2160" | "src";
+  fps: 15 | 30 | 60;
+  audio: boolean;
+  mode: "motion" | "text";
+}
+
 export interface Settings {
   sound: boolean;
   volume: number;
+  stream?: StreamOpts;
+  /** stream player volume 0..1 and mute */
+  svol?: number;
+  smute?: boolean;
+}
+
+/** What a streamer tells the list about their stream (inside presence). */
+export interface LiveInfo {
+  sid: string;
+  res: string;
+  fps: number;
+  since: number;
+  a?: boolean;
+}
+
+/** My own outgoing stream. */
+export interface StreamState {
+  tag: string;
+  sid: string;
+  opts: StreamOpts;
+  /** real resolution viewers get, e.g. "1440p" */
+  label: string;
+  since: number;
+  hasAudio: boolean;
+  viewers: string[];
+}
+
+/** The stream I'm watching. */
+export interface ViewState {
+  tag: string;
+  pub: string;
+  sid: string;
+  vid: string;
+  phase: "connecting" | "live" | "reconnecting" | "ended" | "failed";
+  why?: string;
+  rev: number;
 }
 
 export interface Presence {
   at: number;
+  /** event created_at (seconds), to ignore late duplicates */
+  ca?: number;
   w?: string;
   off?: boolean;
+  live?: LiveInfo;
+  /** sid of the stream they're watching */
+  v?: string;
 }
 
 export type Modal =
@@ -34,7 +82,8 @@ export type Modal =
   | { type: "site"; id?: string }
   | { type: "leave" }
   | { type: "install" }
-  | { type: "transfer" };
+  | { type: "transfer" }
+  | { type: "golive" };
 
 export interface Toast {
   id: number;
@@ -66,6 +115,8 @@ export interface AppState {
   pendingJoin: string | null;
   members: boolean;
   tick: number;
+  stream: StreamState | null;
+  viewing: ViewState | null;
 }
 
 const initial: AppState = {
@@ -90,6 +141,8 @@ const initial: AppState = {
   pendingJoin: null,
   members: true,
   tick: Date.now(),
+  stream: null,
+  viewing: null,
 };
 
 let state = initial;

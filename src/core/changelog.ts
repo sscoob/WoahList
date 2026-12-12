@@ -1,6 +1,15 @@
 // Newest first. The first note of the current version shows in the "Updated" toast.
 export const CHANGELOG: { version: string; date: string; notes: string[] }[] = [
   {
+    version: "0.2.0",
+    date: "2026-12-12",
+    notes: [
+      "Go Live: share your screen with the list in up to 4K at 60 fps, free",
+      "Pick resolution, frame rate and sound; change them while you're live",
+      "Watch full screen, pop out, or keep it in a corner while you browse",
+    ],
+  },
+  {
     version: "0.1.1",
     date: "2026-12-12",
     notes: ["Nicer placeholder posters for your own entries", "Long titles no longer stretch notifications"],

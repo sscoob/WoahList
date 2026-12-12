@@ -27,6 +27,7 @@ import { Logo } from "./Logo";
 import { ItemSheet } from "./ItemSheet";
 import { AddDialog } from "./AddDialog";
 import { canPromptInstall, promptInstall } from "./install";
+import { GoLiveDialog } from "./Stream";
 
 // ---------------- host ----------------
 export function ModalHost() {
@@ -104,6 +105,8 @@ function renderModal(m: Modal) {
       return <InstallHelp />;
     case "transfer":
       return <TransferDialog />;
+    case "golive":
+      return <GoLiveDialog />;
   }
 }
 

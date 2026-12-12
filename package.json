@@ -1,7 +1,7 @@
 {
   "name": "woahlist",
   "private": true,
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "A tiny shared watchlist for you and your friends.",
   "type": "module",
   "scripts": {
@@ -13,7 +13,8 @@
     "brand": "node scripts/build-brand.mjs",
     "e2e": "node scripts/e2e.mjs",
     "smoke": "node scripts/smoke.mjs",
-    "update-test": "node scripts/update-test.mjs"
+    "update-test": "node scripts/update-test.mjs",
+    "stream-test": "node scripts/stream-test.mjs"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.1",

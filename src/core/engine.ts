@@ -6,7 +6,7 @@ import { deriveView, putWinner, sanitizeRegs, cleanValue, type RoomView, type It
 import type { ItemBase, Meta, Regs, Status, Winner, Member } from "./model";
 import * as relay from "./relay";
 import type { Event } from "./relay";
-import { app, toast, type Channel, type Me, type Settings, type Presence } from "./store";
+import { app, toast, isOnline, type Channel, type Me, type Settings, type Presence } from "./store";
 import type { Result } from "./search";
 import { sfx } from "./sfx";
 
@@ -250,6 +250,7 @@ async function ingest(ev: Event) {
   const rt = rooms.get(tag);
   if (!rt) return;
   if (ev.kind === relay.KIND_PRESENCE) return ingestPresence(rt, ev);
+  if (ev.kind === relay.KIND_SIGNAL) return ingestSignal(rt, ev);
   if (ev.kind !== relay.KIND_DOC) return;
   const d = ev.tags.find((x) => x[0] === "d")?.[1];
   if (!d || !D_RE.test(d) || !d.startsWith(relay.dPrefix(tag))) return;
@@ -289,17 +290,70 @@ async function ingestPresence(rt: Rt, ev: Event) {
   if (me && ev.pubkey === me.pub) return;
   const now = Math.floor(Date.now() / 1000);
   if (ev.created_at < now - 300 || ev.created_at > now + 300) return;
-  let p: { w?: unknown; off?: unknown };
+  let p: { w?: unknown; off?: unknown; live?: unknown; v?: unknown };
   try {
     p = await openJson(rt.key, ev.content, "p:" + rt.data.tag);
   } catch {
     return;
   }
-  const pres: Presence = { at: Date.now() };
+  const tag = rt.data.tag;
+  const prev = app.get().presence[tag]?.[ev.pubkey];
+  // Presence events can arrive late or twice (several relays): never let an older one win.
+  if (prev?.ca && ev.created_at < prev.ca) return;
+  const pres: Presence = { at: Date.now(), ca: ev.created_at };
   if (typeof p.w === "string" && p.w) pres.w = p.w.slice(0, 200);
   if (p.off === true) pres.off = true;
-  const tag = rt.data.tag;
+  const live = p.live as Record<string, unknown> | undefined;
+  if (!pres.off && live && typeof live === "object" && typeof live.sid === "string" && SID_RE.test(live.sid)) {
+    pres.live = {
+      sid: live.sid,
+      res: String(live.res ?? "").slice(0, 12),
+      fps: Math.min(240, Math.max(1, Number(live.fps) | 0 || 30)),
+      since: Math.min(Date.now(), Number(live.since) || Date.now()),
+      a: live.a === true,
+    };
+  }
+  if (!pres.off && typeof p.v === "string" && SID_RE.test(p.v)) pres.v = p.v;
   app.set((s) => ({ presence: { ...s.presence, [tag]: { ...(s.presence[tag] ?? {}), [ev.pubkey]: pres } } }));
+  // Someone just came online: say hi back right away so they see us (and our stream) without waiting a minute.
+  if (!pres.off && !isOnline(prev, Date.now())) {
+    clearTimeout(helloTimer);
+    helloTimer = setTimeout(() => void sendPresence(), 400 + Math.random() * 1200);
+  }
+}
+let helloTimer: ReturnType<typeof setTimeout> | undefined;
+
+// ---------- screen-share signals ----------
+export const SID_RE = /^[0-9a-z]{8,24}$/;
+type SignalHandler = (tag: string, from: string, msg: Record<string, unknown>) => void;
+let signalHandler: SignalHandler | null = null;
+const seenSignals = new Set<string>();
+
+export function onSignal(h: SignalHandler) {
+  signalHandler = h;
+}
+
+async function ingestSignal(rt: Rt, ev: Event) {
+  if (seenSignals.has(ev.id)) return;
+  if (seenSignals.size > 2000) seenSignals.clear();
+  seenSignals.add(ev.id);
+  const now = Math.floor(Date.now() / 1000);
+  if (ev.created_at < now - 90 || ev.created_at > now + 90) return;
+  let msg: unknown;
+  try {
+    msg = await openJson(rt.key, ev.content, "s:" + rt.data.tag);
+  } catch {
+    return;
+  }
+  if (msg && typeof msg === "object" && !Array.isArray(msg)) signalHandler?.(rt.data.tag, ev.pubkey, msg as Record<string, unknown>);
+}
+
+/** Sends a sealed handshake message to everyone in the list (only the addressed session acts on it). */
+export async function sendSignal(tag: string, msg: Record<string, unknown>): Promise<boolean> {
+  const rt = rooms.get(tag);
+  if (!rt || !sk) return false;
+  const content = await sealJson(rt.key, msg, "s:" + tag);
+  return relay.publish(relay.sign(sk, relay.KIND_SIGNAL, [["t", relay.tTag(tag)]], content, Math.floor(Date.now() / 1000)));
 }
 
 // ---------- subscription ----------
@@ -343,9 +397,18 @@ async function sendPresence(off = false) {
   const st = app.get();
   const w = st.watching && st.watching.until > Date.now() ? st.watching.title : undefined;
   for (const rt of rooms.values()) {
-    const content = await sealJson(rt.key, off ? { off: true } : { w }, "p:" + rt.data.tag);
+    const tag = rt.data.tag;
+    const s = st.stream?.tag === tag ? st.stream : null;
+    const live = s ? { sid: s.sid, res: s.label, fps: s.opts.fps, since: s.since, a: s.hasAudio } : undefined;
+    const v = st.viewing?.tag === tag && st.viewing.phase !== "ended" && st.viewing.phase !== "failed" ? st.viewing.sid : undefined;
+    const content = await sealJson(rt.key, off ? { off: true } : { w, live, v }, "p:" + tag);
     void relay.publish(relay.sign(sk, relay.KIND_PRESENCE, [["t", relay.tTag(rt.data.tag)]], content, Math.floor(Date.now() / 1000)));
   }
+}
+
+/** Tell the list right now (stream started/stopped, started watching). */
+export function sendPresenceNow() {
+  void sendPresence();
 }
 
 export function setWatching(title: string | null) {
@@ -398,7 +461,8 @@ export async function boot() {
   }, 2500);
   setInterval(() => {
     app.set({ tick: Date.now() });
-    if (document.visibilityState === "visible") void sendPresence();
+    const st = app.get();
+    if (document.visibilityState === "visible" || st.stream || st.viewing) void sendPresence();
   }, 60_000);
   setTimeout(() => void sendPresence(), 2500);
 
@@ -710,7 +774,7 @@ export function unreadCount(view: RoomView | undefined, lastRead: number, mePub:
 }
 
 // ---------- routing ----------
-const CHANNELS: Channel[] = ["next", "watching", "backlog", "done", "sites", "activity", "people"];
+const CHANNELS: Channel[] = ["next", "watching", "backlog", "done", "live", "sites", "activity", "people"];
 
 function setHash(path: string) {
   const want = "#" + path;

@@ -9,7 +9,10 @@ import {
   Link,
   ListOrdered,
   LogOut,
+  MonitorPlay,
   Pencil,
+  ScreenShare,
+  ScreenShareOff,
   Settings,
   UserPlus,
   Users,
@@ -22,12 +25,15 @@ import { colorOf, STATUS_INFO } from "../core/model";
 import { sfx } from "../core/sfx";
 import { Avatar, cx, tip } from "./common";
 import { promptInstall } from "./install";
+import { LivePill, useLives } from "./Stream";
+import { stopStream, watch } from "../core/stream";
 
 export const CHANNEL_ICON: Record<Channel, typeof Activity> = {
   next: ListOrdered,
   watching: CirclePlay,
   backlog: CircleDashed,
   done: CircleCheck,
+  live: MonitorPlay,
   sites: Link,
   activity: Activity,
   people: Users,
@@ -37,6 +43,7 @@ export function channelLabel(ch: Channel) {
   if (ch === "sites") return "Sites";
   if (ch === "activity") return "Activity";
   if (ch === "people") return "People";
+  if (ch === "live") return "Live";
   return STATUS_INFO[ch].label;
 }
 
@@ -50,13 +57,15 @@ export function Sidebar() {
   const tick = useApp((s) => s.tick);
   const [menu, setMenu] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
+  const lives = useLives(tag);
+  const myLive = useApp((s) => !!s.stream && s.stream.tag === s.active);
   const [bar, setBar] = useState<{ top: number; height: number } | null>(null);
 
   // The active-row highlight slides between rows.
   useEffect(() => {
     const el = listRef.current?.querySelector<HTMLElement>(".chan.is-active");
     setBar(el ? { top: el.offsetTop, height: el.offsetHeight } : null);
-  }, [channel, tag, view ? 1 : 0]);
+  }, [channel, tag, view ? 1 : 0, lives.length, myLive]);
 
   if (!tag) return <aside class="sidebar sidebar--empty" />;
 
@@ -79,7 +88,9 @@ export function Sidebar() {
       >
         <I size={18} strokeWidth={2} />
         <span class="chan-label">{channelLabel(ch)}</span>
-        {badge ? <span class="chan-badge">{badge > 99 ? "99+" : badge}</span> : count !== undefined && count > 0 ? <span class="chan-count">{count}</span> : null}
+        {ch === "live" && (lives.length > 0 || myLive) ? (
+          <LivePill small />
+        ) : badge ? <span class="chan-badge">{badge > 99 ? "99+" : badge}</span> : count !== undefined && count > 0 ? <span class="chan-count">{count}</span> : null}
       </button>
     );
   };
@@ -105,6 +116,34 @@ export function Sidebar() {
         {row("backlog", view?.byStatus.backlog.length)}
         {row("done", view?.byStatus.done.length)}
         <div class="side-cat">Together</div>
+        {row("live")}
+        {(myLive || lives.length > 0) && (
+          <div class="chan-lives">
+            {myLive && me && (
+              <button class="chan-live" onClick={() => go(tag, "live")}>
+                <Avatar name={me.name} color={me.color} size={22} />
+                <span>{me.name}</span>
+                <LivePill small />
+              </button>
+            )}
+            {lives.map((l) => (
+              <button
+                key={l.sid}
+                class="chan-live"
+                onClick={() => {
+                  sfx.tap();
+                  go(tag, "live");
+                  watch(tag, l.pub);
+                }}
+                {...tip(`Watch ${l.name}`, "right")}
+              >
+                <Avatar name={l.name} color={l.color} size={22} />
+                <span>{l.name}</span>
+                <LivePill small />
+              </button>
+            ))}
+          </div>
+        )}
         {row("sites", view?.sites.length)}
         {row("activity", undefined, unreadActivity)}
         {row("people", onlineCount)}
@@ -175,6 +214,8 @@ export function UserPanel() {
   const me = useApp((s) => s.me);
   const sound = useApp((s) => s.settings.sound);
   const watching = useApp((s) => (s.watching && s.watching.until > s.tick ? s.watching : null));
+  const stream = useApp((s) => s.stream);
+  const active = useApp((s) => s.active);
   if (!me) return null;
   return (
     <div class="user-panel">
@@ -182,12 +223,29 @@ export function UserPanel() {
         <Avatar name={me.name} color={me.color} size={34} online />
         <span class="user-text">
           <b>{me.name}</b>
-          <small>{watching ? `Watching ${watching.title}` : "Online"}</small>
+          <small class={cx(stream && "is-live")}>
+            {stream ? `Live · ${stream.viewers.length} watching` : watching ? `Watching ${watching.title}` : "Online"}
+          </small>
         </span>
       </button>
       {watching && (
         <button class="icon-btn" {...tip("Stop watching status")} onClick={() => setWatching(null)}>
           <CircleCheck size={18} />
+        </button>
+      )}
+      {(stream || active) && (
+        <button
+          class={cx("icon-btn", stream && "icon-btn--live")}
+          {...tip(stream ? "Stop streaming" : "Go Live: share your screen")}
+          onClick={() => {
+            if (stream) stopStream();
+            else {
+              sfx.open();
+              openModal({ type: "golive" });
+            }
+          }}
+        >
+          {stream ? <ScreenShareOff size={18} /> : <ScreenShare size={18} />}
         </button>
       )}
       <button

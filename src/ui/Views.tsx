@@ -8,6 +8,7 @@ import { prettyHost } from "../core/search";
 import { sfx } from "../core/sfx";
 import { Avatar, Empty, RatingChip, cx, timeAgo, tip, useFlip } from "./common";
 import { favicon } from "./ItemSheet";
+import { LivePill } from "./Stream";
 
 // ---------------- Sites ----------------
 const PRESETS = [
@@ -161,6 +162,8 @@ export function People({ tag, view, compact = false }: { tag: string; view: Room
   const me = useApp((s) => s.me);
   const now = useApp((s) => s.tick);
   const watching = useApp((s) => (s.watching && s.watching.until > s.tick ? s.watching.title : undefined));
+  const streamSid = useApp((s) => (s.stream?.tag === tag ? s.stream.sid : undefined));
+  const viewingSid = useApp((s) => (s.viewing?.tag === tag && s.viewing.phase !== "ended" && s.viewing.phase !== "failed" ? s.viewing.sid : undefined));
   const members = view.members.filter((m) => !m.left);
   const t = Math.max(now, Date.now() - 1000);
   const on = (m: MemberView) => m.pub === me?.pub || isOnline(presence?.[m.pub], t);
@@ -180,6 +183,9 @@ export function People({ tag, view, compact = false }: { tag: string; view: Room
   };
   const row = (m: MemberView, isOn: boolean) => {
     const status = m.pub === me?.pub ? watching : presence?.[m.pub]?.w;
+    const isLive = isOn && (m.pub === me?.pub ? !!streamSid : !!presence?.[m.pub]?.live);
+    const vSid = m.pub === me?.pub ? viewingSid : presence?.[m.pub]?.v;
+    const watchingWho = isOn && vSid ? members.find((x) => (x.pub === me?.pub ? streamSid : presence?.[x.pub]?.live?.sid) === vSid) : undefined;
     const st = stats(m.pub);
     return (
       <div key={m.pub} class={cx("person", !isOn && "is-off")}>
@@ -188,8 +194,9 @@ export function People({ tag, view, compact = false }: { tag: string; view: Room
           <b style={{ color: colorOf(m.color) }}>
             {m.name}
             {m.pub === me?.pub && <span class="pill pill--you">you</span>}
+            {isLive && <LivePill small />}
           </b>
-          <small>{isOn && status ? `Watching ${status}` : compact ? (isOn ? "Online" : "Offline") : `${st.n} rated${st.avg !== null ? ` · gives ${st.avg.toFixed(1)} on average` : ""}`}</small>
+          <small>{isLive ? "Sharing their screen" : watchingWho ? `Watching ${watchingWho.name}'s stream` : isOn && status ? `Watching ${status}` : compact ? (isOn ? "Online" : "Offline") : `${st.n} rated${st.avg !== null ? ` · gives ${st.avg.toFixed(1)} on average` : ""}`}</small>
         </div>
       </div>
     );

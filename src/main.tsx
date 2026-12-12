@@ -7,6 +7,7 @@ import { boot } from "./core/engine";
 import { app } from "./core/store";
 import { startUpdates } from "./core/update";
 import { initInstall } from "./ui/install";
+import "./core/stream";
 
 initInstall();
 render(<App />, document.getElementById("app")!);

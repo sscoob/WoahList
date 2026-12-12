@@ -1,6 +1,7 @@
 // Free public Nostr relays as a tiny shared database. No accounts, no server of our own.
 //   kind 30078 (replaceable per author + d): one member's registers for one watchlist, sealed.
-//   kind 20078 (ephemeral, not stored): presence ("online", "watching X"), sealed.
+//   kind 20078 (ephemeral, not stored): presence ("online", "watching X", "live"), sealed.
+//   kind 25078 (ephemeral): screen-share handshakes (WebRTC offers/answers), sealed.
 // Tags: d = wl:<tag>:<n>:<k> (part k of n), t = wl-<tag>.
 import { SimplePool } from "nostr-tools/pool";
 import { finalizeEvent, type Event } from "nostr-tools/pure";
@@ -19,6 +20,7 @@ export const RELAYS = [
 
 export const KIND_DOC = 30078;
 export const KIND_PRESENCE = 20078;
+export const KIND_SIGNAL = 25078;
 export const tTag = (tag: string) => `wl-${tag}`;
 export const dPrefix = (tag: string) => `wl:${tag}:`;
 
@@ -59,7 +61,7 @@ export function subscribe(tags: string[], onEvent: (ev: Event) => void, onEose?:
   if (!tags.length) return () => {};
   const sub = getPool().subscribeMany(
     RELAYS,
-    { kinds: [KIND_DOC, KIND_PRESENCE], "#t": tags.map(tTag) },
+    { kinds: [KIND_DOC, KIND_PRESENCE, KIND_SIGNAL], "#t": tags.map(tTag) },
     { onevent: onEvent, oneose: onEose },
   );
   return () => sub.close();

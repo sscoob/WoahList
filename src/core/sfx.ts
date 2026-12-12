@@ -115,6 +115,20 @@ export const sfx = {
       { f: 988, dur: 0.09, vol: 0.18, type: "sine" },
       { f: 1319, at: 0.08, dur: 0.16, vol: 0.16, type: "sine" },
     ]),
+  /** Going live: bright rising sweep + chime. */
+  live: () =>
+    play([
+      { f: 392, to: 784, dur: 0.18, vol: 0.2, type: "sine", attack: 0.02 },
+      { f: 988, at: 0.14, dur: 0.14, vol: 0.26, type: "triangle" },
+      { f: 1319, at: 0.22, dur: 0.3, vol: 0.26, type: "triangle" },
+    ]),
+  /** A stream ended. */
+  unlive: () =>
+    play([
+      { f: 988, dur: 0.12, vol: 0.2, type: "triangle" },
+      { f: 659, at: 0.09, dur: 0.14, vol: 0.2, type: "triangle" },
+      { f: 784, to: 392, at: 0.18, dur: 0.22, vol: 0.14, type: "sine" },
+    ]),
   copy: () =>
     play([
       { f: 1046, dur: 0.06, vol: 0.22, type: "sine" },

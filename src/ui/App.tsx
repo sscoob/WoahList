@@ -1,6 +1,6 @@
 import { Component, type ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { Menu, PanelRight, Plus, Search, UserPlus, Sparkles, WifiOff, X } from "lucide-preact";
+import { Menu, PanelRight, Plus, ScreenShare, ScreenShareOff, Search, UserPlus, Sparkles, WifiOff, X } from "lucide-preact";
 import { app, dismissToast, openModal, useApp, type Toast } from "../core/store";
 import { applyUpdate } from "../core/update";
 import { STATUS_INFO, type Status } from "../core/model";
@@ -10,6 +10,8 @@ import { Sidebar, CHANNEL_ICON, channelLabel } from "./Sidebar";
 import { Board } from "./Board";
 import { ActivityFeed, People, Sites } from "./Views";
 import { ModalHost } from "./Dialogs";
+import { MiniPlayer, StreamStage } from "./Stream";
+import { canStream, stopStream } from "../core/stream";
 import { Onboarding } from "./Onboarding";
 import { Logo } from "./Logo";
 import { Empty, TooltipHost, cx, tip } from "./common";
@@ -48,6 +50,7 @@ class Guard extends Component<{ children: ComponentChildren }, { err: string | n
 }
 
 const CHANNEL_HINT: Record<string, string> = {
+  live: "Share your screen in up to 4K at 60 fps. Free.",
   sites: "Where we watch stuff. One click to jump there.",
   activity: "Everything that happened in this list.",
   people: "Who's in this list, and who's around right now.",
@@ -59,6 +62,8 @@ function Shell() {
   const channel = useApp((s) => s.channel);
   const drawer = useApp((s) => s.drawer);
   const membersOpen = useApp((s) => s.members);
+  const streamingHere = useApp((s) => !!s.stream && s.stream.tag === s.active);
+  const watchingHere = useApp((s) => !!s.viewing && s.viewing.tag === s.active);
   const [filter, setFilter] = useState("");
   const [filterOpen, setFilterOpen] = useState(false);
   const filterRef = useRef<HTMLInputElement>(null);
@@ -131,7 +136,11 @@ function Shell() {
       ? { label: "Add site", icon: Plus, run: () => openModal({ type: "site" }) }
       : channel === "people"
         ? { label: "Invite", icon: UserPlus, run: () => openModal({ type: "invite" }) }
-        : { label: "Add", icon: Plus, run: () => openModal({ type: "add" }) };
+        : channel === "live"
+          ? streamingHere
+            ? { label: "Stop", icon: ScreenShareOff, run: () => stopStream() }
+            : { label: "Go Live", icon: ScreenShare, run: () => openModal({ type: "golive" }) }
+          : { label: "Add", icon: Plus, run: () => openModal({ type: "add" }) };
   const P = primary.icon;
 
   return (
@@ -207,6 +216,8 @@ function Shell() {
         <div class="content" key={tag + channel}>
           {isStatus(channel) ? (
             <Board tag={tag} view={view} status={channel} filter={filter} />
+          ) : channel === "live" ? (
+            <StreamStage tag={tag} view={view} />
           ) : channel === "sites" ? (
             <Sites tag={tag} view={view} />
           ) : channel === "activity" ? (
@@ -215,8 +226,9 @@ function Shell() {
             <People tag={tag} view={view} />
           )}
         </div>
+        <MiniPlayer />
         <button
-          class="fab only-mobile"
+          class={cx("fab only-mobile", channel === "live" && !canStream() && "is-hidden")}
           aria-label={primary.label}
           onClick={() => {
             sfx.open();
@@ -226,7 +238,7 @@ function Shell() {
           <P size={26} />
         </button>
       </main>
-      {membersOpen && channel !== "people" && (
+      {membersOpen && channel !== "people" && !(channel === "live" && watchingHere) && (
         <aside class="members only-wide">
           <People tag={tag} view={view} compact />
         </aside>

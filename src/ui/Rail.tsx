@@ -1,6 +1,6 @@
 import { useState } from "preact/hooks";
 import { Plus } from "lucide-preact";
-import { app, openModal, useApp } from "../core/store";
+import { app, isOnline, openModal, useApp } from "../core/store";
 import { go, moveRoom, unreadCount } from "../core/engine";
 import { colorOf } from "../core/model";
 import { sfx } from "../core/sfx";
@@ -90,6 +90,11 @@ function RailItem(props: {
   const lastRead = useApp((s) => s.lastRead[tag] ?? 0);
   const me = useApp((s) => s.me?.pub ?? "");
   const unread = active ? 0 : unreadCount(view, lastRead, me);
+  const live = useApp((s) => {
+    if (s.stream?.tag === tag) return true;
+    const now = Date.now();
+    return Object.entries(s.presence[tag] ?? {}).some(([pub, p]) => pub !== me && !!p.live && isOnline(p, now));
+  });
   const name = view?.meta?.name ?? "Loading…";
   const color = colorOf(view?.meta?.color);
   return (
@@ -122,6 +127,7 @@ function RailItem(props: {
       >
         {view?.meta?.icon ? <span class="rail-emoji">{view.meta.icon}</span> : <span class="rail-initials">{initials(name)}</span>}
       </button>
+      {live && <span class="rail-live">LIVE</span>}
       {unread > 0 && <span class="rail-badge">{unread > 99 ? "99+" : unread}</span>}
     </div>
   );

@@ -1,0 +1,667 @@
+import { useEffect, useRef, useState } from "preact/hooks";
+import type { ComponentChildren } from "preact";
+import {
+  ArrowLeft,
+  Expand,
+  Eye,
+  Info,
+  Maximize,
+  Minimize,
+  PictureInPicture2,
+  RotateCw,
+  ScreenShare,
+  ScreenShareOff,
+  Volume1,
+  Volume2,
+  VolumeX,
+  X,
+} from "lucide-preact";
+import { app, closeModal, isOnline, openModal, useApp, type StreamOpts } from "../core/store";
+import type { RoomView } from "../core/crdt";
+import { go, updateSettings } from "../core/engine";
+import { colorOf } from "../core/model";
+import { sfx } from "../core/sfx";
+import {
+  FRAME_RATES,
+  MAX_VIEWERS,
+  RESOLUTIONS,
+  canStream,
+  changeQuality,
+  leaveWatch,
+  localMedia,
+  remoteMedia,
+  resLabel,
+  retryWatch,
+  startStream,
+  stopStream,
+  streamOpts,
+  streamerStats,
+  targetBitrate,
+  viewerStats,
+  watch,
+  type Stats,
+} from "../core/stream";
+import { Avatar, Empty, cx, tip } from "./common";
+
+// ---------- helpers ----------
+export interface LiveEntry {
+  pub: string;
+  name: string;
+  color: number;
+  sid: string;
+  res: string;
+  fps: number;
+  since: number;
+  viewers: string[];
+}
+
+/** Everyone streaming in this list right now (not me), with who's watching each. */
+export function useLives(tag: string | null): LiveEntry[] {
+  const presence = useApp((s) => (tag ? s.presence[tag] : undefined));
+  const view = useApp((s) => (tag ? s.views[tag] : undefined));
+  const me = useApp((s) => s.me?.pub);
+  const viewing = useApp((s) => s.viewing);
+  useApp((s) => s.tick);
+  if (!presence || !view) return [];
+  const now = Date.now();
+  const out: LiveEntry[] = [];
+  for (const [pub, p] of Object.entries(presence)) {
+    if (!p.live || pub === me || !isOnline(p, now)) continue;
+    const m = view.memberMap.get(pub);
+    const viewers = Object.entries(presence)
+      .filter(([vp, x]) => vp !== pub && x.v === p.live!.sid && isOnline(x, now))
+      .map(([vp]) => vp);
+    if (me && viewing?.sid === p.live.sid && viewing.phase !== "ended" && viewing.phase !== "failed") viewers.push(me);
+    out.push({ pub, name: m?.name ?? "Someone", color: m?.color ?? 0, sid: p.live.sid, res: p.live.res, fps: p.live.fps, since: p.live.since, viewers });
+  }
+  return out.sort((a, b) => a.since - b.since);
+}
+
+function elapsed(since: number, now: number) {
+  const s = Math.max(0, Math.floor((now - since) / 1000));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const ss = String(s % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
+}
+
+function useClock(ms = 1000) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), ms);
+    return () => clearInterval(t);
+  }, [ms]);
+  return now;
+}
+
+function useStats(get: () => Promise<Stats | null>, on: boolean) {
+  const [stats, setStats] = useState<Stats | null>(null);
+  useEffect(() => {
+    if (!on) return setStats(null);
+    let alive = true;
+    const tickStats = () => void get().then((s) => alive && setStats(s));
+    tickStats();
+    const t = setInterval(tickStats, 1000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, [on]);
+  return stats;
+}
+
+function statLine(s: Stats | null, dir: "in" | "out") {
+  if (!s) return [];
+  const parts: string[] = [];
+  if (s.w && s.h) parts.push(`${s.w}×${s.h}`);
+  if (s.fps !== undefined) parts.push(`${Math.round(s.fps)} fps`);
+  if (s.mbps !== undefined) parts.push(`${s.mbps.toFixed(1)} Mbps`);
+  if (s.codec) parts.push(`${s.codec}${s.hw === true ? (dir === "out" ? " · hardware" : " · GPU decode") : ""}`);
+  if (s.route) parts.push(s.route === "direct" ? "Direct connection" : "Relayed");
+  return parts;
+}
+
+export const LivePill = ({ small }: { small?: boolean }) => <span class={cx("live-pill", small && "live-pill--sm")}>Live</span>;
+
+/** Plays a MediaStream; falls back to muted autoplay if the browser blocks sound. */
+function StreamVideo(props: { src: MediaStream | null; rev?: number; muted?: boolean; volume?: number; onBlocked?: () => void; videoRef?: { current: HTMLVideoElement | null } }) {
+  const ref = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (props.videoRef) props.videoRef.current = el;
+    if (el.srcObject !== props.src) el.srcObject = props.src;
+    if (!props.src) return;
+    el.play().catch(() => {
+      if (el.muted) return;
+      el.muted = true;
+      props.onBlocked?.();
+      el.play().catch(() => {});
+    });
+  }, [props.src, props.rev]);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.muted = !!props.muted;
+    el.volume = props.volume ?? 1;
+  }, [props.muted, props.volume]);
+  return <video ref={ref} autoPlay playsInline muted={props.muted} />;
+}
+
+// ---------- the Live channel ----------
+export function StreamStage({ tag, view }: { tag: string; view: RoomView }) {
+  const stream = useApp((s) => s.stream);
+  const viewing = useApp((s) => s.viewing);
+  const lives = useLives(tag);
+  const now = useClock(1000);
+
+  if (viewing && viewing.tag === tag) return <Player />;
+
+  const mine = stream?.tag === tag;
+  return (
+    <div class="stage">
+      {mine && <MyStream view={view} />}
+      {lives.length > 0 && (
+        <>
+          {mine && <div class="side-cat stage-cat">Also live</div>}
+          <div class="stage-grid">
+            {lives.map((l) => (
+              <button
+                key={l.sid}
+                class="live-tile"
+                style={{ "--mc": colorOf(l.color) }}
+                onClick={() => watch(tag, l.pub)}
+              >
+                <span class="live-tile-glow" />
+                <span class="live-tile-top">
+                  <LivePill />
+                  <span class="q-pill">
+                    {resLabel(l.res)} · {l.fps} fps
+                  </span>
+                </span>
+                <span class="live-tile-face">
+                  <Avatar name={l.name} color={l.color} size={72} />
+                </span>
+                <span class="live-tile-bottom">
+                  <span>
+                    <b>{l.name}'s screen</b>
+                    <small>
+                      {elapsed(l.since, now)}
+                      {l.viewers.length > 0 && ` · ${l.viewers.length} watching`}
+                    </small>
+                  </span>
+                  <span class="live-tile-cta">
+                    <Eye size={16} /> Watch
+                  </span>
+                </span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+      {!mine && lives.length === 0 && (
+        <Empty
+          title="Nobody's live"
+          text={canStream() ? "Share your screen with the list in up to 4K at 60 fps. Free, no Nitro." : "When a friend shares their screen, it shows up here. Going live needs a computer."}
+          face="happy"
+        >
+          {canStream() && <GoLiveButton />}
+        </Empty>
+      )}
+      {!mine && lives.length > 0 && canStream() && (
+        <div class="stage-foot">
+          <GoLiveButton ghost />
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function GoLiveButton({ ghost }: { ghost?: boolean }) {
+  return (
+    <button
+      class={cx("btn", ghost ? "btn--ghost" : "btn--live")}
+      onClick={() => {
+        sfx.open();
+        openModal({ type: "golive" });
+      }}
+    >
+      <ScreenShare size={18} /> Go Live
+    </button>
+  );
+}
+
+// ---------- my own stream ----------
+function MyStream({ view }: { view: RoomView }) {
+  const stream = useApp((s) => s.stream)!;
+  const now = useClock(1000);
+  const stats = useStats(streamerStats, stream.viewers.length > 0);
+  const [box, setBox] = useState<{ w: number; h: number } | null>(null);
+  useEffect(() => {
+    const s = localMedia()?.getVideoTracks()[0]?.getSettings();
+    if (s?.width && s.height) setBox({ w: s.width, h: s.height });
+  }, [stream.opts, stream.label, now - (now % 5000)]);
+  const viewers = stream.viewers.map((p) => view.memberMap.get(p)).filter(Boolean);
+  const o = stream.opts;
+  const parts = statLine(stats, "out");
+  return (
+    <section class="mystream">
+      <div class="mystream-video">
+        <StreamVideo src={localMedia()} muted />
+        <span class="mystream-tag">
+          <LivePill /> {elapsed(stream.since, now)}
+        </span>
+      </div>
+      <div class="mystream-side">
+        <div>
+          <h3>You're live</h3>
+          <p class="muted">
+            {viewers.length === 0 ? "Waiting for someone to tune in…" : `${viewers.length} watching`}
+            {box && ` · capturing ${box.w}×${box.h}`}
+          </p>
+          {viewers.length > 0 && (
+            <div class="mystream-viewers">
+              {viewers.map((m) => (
+                <span key={m!.pub} {...tip(m!.name)}>
+                  <Avatar name={m!.name} color={m!.color} size={28} />
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+        <QualityPicker opts={o} onChange={(p) => void changeQuality(p)} compact />
+        {parts.length > 0 && <p class="stream-stats">{parts.join(" · ")}</p>}
+        {stats?.limit && (
+          <p class="stream-warn">
+            {stats.limit === "cpu"
+              ? "Your computer can't encode this fast. Try a lower resolution or 30 fps."
+              : "Your upload can't keep up. Try a lower resolution or frame rate."}
+          </p>
+        )}
+        {!stream.hasAudio && o.audio && <p class="stream-hint">No sound is being shared. Next time, tick "Share audio" in the browser's picker.</p>}
+        <button
+          class="btn btn--danger"
+          onClick={() => {
+            stopStream();
+          }}
+        >
+          <ScreenShareOff size={18} /> Stop streaming
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function QualityPicker({ opts, onChange, compact }: { opts: StreamOpts; onChange: (p: Partial<StreamOpts>) => void; compact?: boolean }) {
+  const pick = (p: Partial<StreamOpts>) => {
+    sfx.pop();
+    onChange(p);
+  };
+  return (
+    <div class={cx("qpick", compact && "qpick--compact")}>
+      <div class="qpick-group">
+        <span class="qpick-label">Resolution</span>
+        <div class="qpick-opts">
+          {RESOLUTIONS.map((r) => (
+            <button key={r.id} class={cx("qopt", opts.res === r.id && "is-on")} onClick={() => opts.res !== r.id && pick({ res: r.id })}>
+              {r.label}
+              {r.id === "1440" && !compact && <small>2K</small>}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div class="qpick-group">
+        <span class="qpick-label">Frame rate</span>
+        <div class="qpick-opts">
+          {FRAME_RATES.map((f) => (
+            <button key={f} class={cx("qopt", opts.fps === f && "is-on")} onClick={() => opts.fps !== f && pick({ fps: f })}>
+              {f} fps
+            </button>
+          ))}
+        </div>
+      </div>
+      <div class="qpick-group">
+        <span class="qpick-label">Optimize for</span>
+        <div class="qpick-opts">
+          <button class={cx("qopt", opts.mode === "motion" && "is-on")} onClick={() => opts.mode !== "motion" && pick({ mode: "motion" })}>
+            Smooth motion{!compact && <small>Movies, games</small>}
+          </button>
+          <button class={cx("qopt", opts.mode === "text" && "is-on")} onClick={() => opts.mode !== "text" && pick({ mode: "text" })}>
+            Sharp text{!compact && <small>Docs, code</small>}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------- Go Live dialog ----------
+export function GoLiveDialog() {
+  const tag = useApp((s) => s.active);
+  const name = useApp((s) => (s.active ? s.views[s.active]?.meta?.name : undefined));
+  const current = useApp((s) => s.stream);
+  const currentName = useApp((s) => (s.stream ? s.views[s.stream.tag]?.meta?.name : undefined));
+  const [opts, setOpts] = useState<StreamOpts>(streamOpts);
+  const [busy, setBusy] = useState(false);
+  if (!tag) return null;
+  const h = RESOLUTIONS.find((r) => r.id === opts.res)?.h || (typeof screen !== "undefined" ? Math.round(screen.height * (devicePixelRatio || 1)) : 1080);
+  const mbps = targetBitrate(h, opts.fps) / 1e6;
+
+  if (!canStream()) {
+    return (
+      <div class="dlg">
+        <DlgHead title="Go Live" />
+        <div class="dlg-body">
+          <p class="muted">Sharing your screen works from a computer browser: Chrome, Edge, Brave or Firefox. On this device you can still watch friends' streams.</p>
+          <div class="row-end">
+            <button class="btn btn--primary" onClick={closeModal}>
+              Got it
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const start = async () => {
+    setBusy(true);
+    const ok = await startStream(tag, opts);
+    setBusy(false);
+    if (ok) {
+      closeModal();
+      if (app.get().channel !== "live") goLive(tag);
+    }
+  };
+
+  return (
+    <div class="dlg golive">
+      <DlgHead
+        title="Go Live"
+        sub={
+          <>
+            Share your screen with <b>{name ?? "this list"}</b>. <span class="free-tag">Free · no Nitro</span>
+          </>
+        }
+      />
+      <div class="dlg-body">
+        <QualityPicker opts={opts} onChange={(p) => setOpts({ ...opts, ...p })} />
+        <div class="set-row">
+          <div>
+            <b>Share sound</b>
+            <small>Your movie or game audio, in stereo</small>
+          </div>
+          <button
+            class={cx("switch", opts.audio && "is-on")}
+            role="switch"
+            aria-checked={opts.audio}
+            onClick={() => {
+              sfx.pop();
+              setOpts({ ...opts, audio: !opts.audio });
+            }}
+          >
+            <span />
+          </button>
+        </div>
+        <div class="golive-note">
+          <Info size={16} />
+          <p>
+            Next, your browser asks what to share: a <b>tab</b>, a <b>window</b> or your <b>entire screen</b>.
+            {opts.audio && <> For sound, tick <b>Share audio</b>. Tabs and entire screen carry sound best.</>} Each viewer uses about <b>{mbps < 10 ? mbps.toFixed(1) : Math.round(mbps)} Mbps</b> of your upload (up to {MAX_VIEWERS} viewers).
+          </p>
+        </div>
+        {current && current.tag !== tag && <p class="stream-hint">You're live in {currentName ?? "another list"}. Going live here ends that stream.</p>}
+        <div class="row-end">
+          <button class="btn btn--ghost" onClick={closeModal}>
+            Cancel
+          </button>
+          <button class="btn btn--live" disabled={busy} onClick={() => void start()}>
+            <ScreenShare size={18} /> {busy ? "Pick what to share…" : "Go Live"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function goLive(tag: string) {
+  go(tag, "live");
+}
+
+function DlgHead({ title, sub }: { title: string; sub?: ComponentChildren }) {
+  return (
+    <div class="dlg-head">
+      <div>
+        <h2>{title}</h2>
+        {sub && <p>{sub}</p>}
+      </div>
+      <button class="icon-btn" onClick={closeModal} {...tip("Close")}>
+        <X size={20} />
+      </button>
+    </div>
+  );
+}
+
+// ---------- the player ----------
+function useStreamer() {
+  const viewing = useApp((s) => s.viewing);
+  const m = useApp((s) => (s.viewing ? s.views[s.viewing.tag]?.memberMap.get(s.viewing.pub) : undefined));
+  const live = useApp((s) => (s.viewing ? s.presence[s.viewing.tag]?.[s.viewing.pub]?.live : undefined));
+  return { viewing, name: m?.name ?? "Someone", color: m?.color ?? 0, live };
+}
+
+function useVolume() {
+  const vol = useApp((s) => s.settings.svol ?? 1);
+  const muted = useApp((s) => !!s.settings.smute);
+  return {
+    vol,
+    muted,
+    setVol: (v: number) => updateSettings({ svol: v, smute: v === 0 }),
+    toggleMute: () => updateSettings({ smute: !muted, svol: !muted ? vol : vol || 0.6 }),
+  };
+}
+
+function Player() {
+  const { viewing, name, color, live } = useStreamer();
+  const { vol, muted, setVol, toggleMute } = useVolume();
+  const wrap = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [idle, setIdle] = useState(false);
+  const [full, setFull] = useState(false);
+  const [showStats, setShowStats] = useState(false);
+  const [blocked, setBlocked] = useState(false);
+  const now = useClock(1000);
+  const stats = useStats(viewerStats, showStats && viewing?.phase === "live");
+  const idleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  const wake = () => {
+    setIdle(false);
+    clearTimeout(idleTimer.current);
+    idleTimer.current = setTimeout(() => setIdle(true), 2600);
+  };
+  useEffect(() => {
+    wake();
+    const onFs = () => setFull(document.fullscreenElement === wrap.current);
+    document.addEventListener("fullscreenchange", onFs);
+    return () => {
+      clearTimeout(idleTimer.current);
+      document.removeEventListener("fullscreenchange", onFs);
+    };
+  }, []);
+
+  const toggleFull = () => {
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+    else void wrap.current?.requestFullscreen?.().catch(() => {});
+  };
+  const pip = () => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (document.pictureInPictureElement) void document.exitPictureInPicture().catch(() => {});
+    else void v.requestPictureInPicture?.().catch(() => {});
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (app.get().modal || /^(INPUT|TEXTAREA|SELECT)$/.test((e.target as HTMLElement)?.tagName)) return;
+      if (e.key === "f" && !e.ctrlKey && !e.metaKey) toggleFull();
+      else if (e.key === "m" && !e.ctrlKey && !e.metaKey) toggleMute();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [muted, vol]);
+
+  if (!viewing) return null;
+  const phase = viewing.phase;
+  const VolIcon = muted || vol === 0 ? VolumeX : vol < 0.5 ? Volume1 : Volume2;
+  const parts = statLine(stats, "in");
+
+  return (
+    <div
+      ref={wrap}
+      class={cx("player", idle && phase === "live" && "is-idle", full && "is-full")}
+      onPointerMove={wake}
+      onPointerDown={wake}
+      onDblClick={(e) => (e.target as HTMLElement).closest(".player-bar, .player-top") || toggleFull()}
+    >
+      <StreamVideo src={remoteMedia()} rev={viewing.rev} muted={muted} volume={vol} videoRef={videoRef} onBlocked={() => setBlocked(true)} />
+
+      {phase !== "live" && (
+        <div class="player-state">
+          {phase === "connecting" || phase === "reconnecting" ? (
+            <>
+              <span class="player-ring" style={{ "--mc": colorOf(color) }}>
+                <Avatar name={name} color={color} size={64} />
+              </span>
+              <b>{phase === "connecting" ? `Joining ${name}'s stream…` : "Reconnecting…"}</b>
+              <small>Connecting straight to their computer</small>
+            </>
+          ) : phase === "ended" ? (
+            <>
+              <b>Stream ended</b>
+              <small>{name} stopped sharing.</small>
+              <button class="btn btn--ghost btn--sm" onClick={() => leaveWatch()}>
+                <ArrowLeft size={16} /> Back
+              </button>
+            </>
+          ) : (
+            <>
+              <b>Couldn't connect</b>
+              <small>{viewing.why ?? "Something went wrong."}</small>
+              <div class="row-end">
+                <button class="btn btn--ghost btn--sm" onClick={() => leaveWatch()}>
+                  Back
+                </button>
+                {live && (
+                  <button class="btn btn--primary btn--sm" onClick={retryWatch}>
+                    <RotateCw size={16} /> Try again
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {blocked && phase === "live" && (
+        <button
+          class="player-unmute"
+          onClick={() => {
+            setBlocked(false);
+            updateSettings({ smute: false });
+            void videoRef.current?.play().catch(() => {});
+          }}
+        >
+          <VolumeX size={18} /> Click for sound
+        </button>
+      )}
+
+      <div class="player-top">
+        <Avatar name={name} color={color} size={30} />
+        <span class="player-who">
+          <b>{name}</b>
+          <small>
+            {live ? `${resLabel(live.res)} · ${live.fps} fps` : ""}
+            {live && ` · ${elapsed(live.since, now)}`}
+          </small>
+        </span>
+        {phase === "live" && <LivePill />}
+      </div>
+
+      {showStats && parts.length > 0 && (
+        <div class="player-stats">
+          {parts.map((p) => (
+            <span key={p}>{p}</span>
+          ))}
+        </div>
+      )}
+
+      <div class="player-bar">
+        <button class="pbtn" {...tip("Back to streams")} onClick={() => leaveWatch()}>
+          <ArrowLeft size={20} />
+        </button>
+        <div class="pvol">
+          <button class="pbtn" {...tip(muted ? "Unmute (M)" : "Mute (M)")} onClick={toggleMute}>
+            <VolIcon size={20} />
+          </button>
+          <input
+            type="range"
+            min={0}
+            max={1}
+            step={0.02}
+            value={muted ? 0 : vol}
+            aria-label="Volume"
+            style={{ "--p": `${(muted ? 0 : vol) * 100}%` }}
+            onInput={(e) => setVol(Number((e.target as HTMLInputElement).value))}
+          />
+        </div>
+        <span class="pspacer" />
+        <button class={cx("pbtn", showStats && "is-on")} {...tip("Stream info")} onClick={() => setShowStats(!showStats)}>
+          <Info size={20} />
+        </button>
+        {"pictureInPictureEnabled" in document && document.pictureInPictureEnabled && (
+          <button class="pbtn" {...tip("Pop out")} onClick={pip}>
+            <PictureInPicture2 size={20} />
+          </button>
+        )}
+        <button class="pbtn" {...tip(full ? "Exit full screen (F)" : "Full screen (F)")} onClick={toggleFull}>
+          {full ? <Minimize size={20} /> : <Maximize size={20} />}
+        </button>
+        <button class="pbtn pbtn--leave" onClick={() => leaveWatch()}>
+          Leave
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Keeps the stream playing in a corner while you browse the list. */
+export function MiniPlayer() {
+  const { viewing, name, color } = useStreamer();
+  const active = useApp((s) => s.active);
+  const channel = useApp((s) => s.channel);
+  const { vol, muted } = useVolume();
+  if (!viewing || (active === viewing.tag && channel === "live")) return null;
+  const open = () => {
+    sfx.tap();
+    go(viewing.tag, "live");
+  };
+  return (
+    <div class="mini" style={{ "--mc": colorOf(color) }}>
+      <div class="mini-video" onClick={open}>
+        <StreamVideo src={remoteMedia()} rev={viewing.rev} muted={muted} volume={vol} />
+        {viewing.phase !== "live" && <span class="mini-state">{viewing.phase === "ended" ? "Stream ended" : viewing.phase === "failed" ? "Disconnected" : "Connecting…"}</span>}
+      </div>
+      <div class="mini-bar">
+        <Avatar name={name} color={color} size={22} />
+        <b>{name}</b>
+        {viewing.phase === "live" && <LivePill small />}
+        <span class="pspacer" />
+        <button class="pbtn pbtn--sm" {...tip("Open")} onClick={open}>
+          <Expand size={16} />
+        </button>
+        <button class="pbtn pbtn--sm" {...tip("Leave stream")} onClick={() => leaveWatch()}>
+          <X size={16} />
+        </button>
+      </div>
+    </div>
+  );
+}
