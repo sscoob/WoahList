@@ -1,0 +1,328 @@
+import { Component, type ComponentChildren } from "preact";
+import { useEffect, useRef, useState } from "preact/hooks";
+import { Menu, PanelRight, Plus, Search, UserPlus, Sparkles, WifiOff, X } from "lucide-preact";
+import { app, dismissToast, openModal, useApp, type Toast } from "../core/store";
+import { applyUpdate } from "../core/update";
+import { STATUS_INFO, type Status } from "../core/model";
+import { sfx } from "../core/sfx";
+import { Rail } from "./Rail";
+import { Sidebar, CHANNEL_ICON, channelLabel } from "./Sidebar";
+import { Board } from "./Board";
+import { ActivityFeed, People, Sites } from "./Views";
+import { ModalHost } from "./Dialogs";
+import { Onboarding } from "./Onboarding";
+import { Logo } from "./Logo";
+import { Empty, TooltipHost, cx, tip } from "./common";
+
+export function App() {
+  const boot = useApp((s) => s.boot);
+  return (
+    <Guard>
+      {boot === "loading" ? <div class="splash"><Logo size={72} track={false} /></div> : boot === "onboard" ? <Onboarding /> : <Shell />}
+      <ModalHost />
+      <Toasts />
+      <TooltipHost />
+    </Guard>
+  );
+}
+
+/** If something ever breaks while drawing, show a friendly way out instead of a blank screen. */
+class Guard extends Component<{ children: ComponentChildren }, { err: string | null }> {
+  state = { err: null as string | null };
+  componentDidCatch(e: unknown) {
+    console.error("[woahlist]", e);
+    this.setState({ err: e instanceof Error ? e.message : String(e) });
+  }
+  render() {
+    if (!this.state.err) return this.props.children;
+    return (
+      <div class="splash">
+        <Empty title="Woah, something broke" text="Your lists are safe. Reload to keep going." face="sleepy">
+          <button class="btn btn--primary" onClick={() => location.reload()}>
+            Reload
+          </button>
+        </Empty>
+      </div>
+    );
+  }
+}
+
+const CHANNEL_HINT: Record<string, string> = {
+  sites: "Where we watch stuff. One click to jump there.",
+  activity: "Everything that happened in this list.",
+  people: "Who's in this list, and who's around right now.",
+};
+
+function Shell() {
+  const tag = useApp((s) => s.active);
+  const view = useApp((s) => (s.active ? s.views[s.active] : undefined));
+  const channel = useApp((s) => s.channel);
+  const drawer = useApp((s) => s.drawer);
+  const membersOpen = useApp((s) => s.members);
+  const [filter, setFilter] = useState("");
+  const [filterOpen, setFilterOpen] = useState(false);
+  const filterRef = useRef<HTMLInputElement>(null);
+  useNotifySound();
+
+  useEffect(() => {
+    setFilter("");
+    setFilterOpen(false);
+  }, [channel, tag]);
+
+  // Keyboard: "/" or Ctrl+K = add, Ctrl+F = filter.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const s = app.get();
+      if (s.modal || !s.active) return;
+      const typing = /^(INPUT|TEXTAREA|SELECT)$/.test((e.target as HTMLElement)?.tagName) || (e.target as HTMLElement)?.isContentEditable;
+      if ((e.key === "k" && (e.ctrlKey || e.metaKey)) || (e.key === "/" && !typing)) {
+        e.preventDefault();
+        sfx.open();
+        openModal({ type: "add" });
+      } else if (e.key === "f" && (e.ctrlKey || e.metaKey) && isStatus(s.channel)) {
+        e.preventDefault();
+        setFilterOpen(true);
+        setTimeout(() => filterRef.current?.focus(), 0);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  if (!tag || !view) {
+    return (
+      <div class={cx("app", drawer && "drawer-open")}>
+        <nav class="nav">
+          <Rail />
+          <aside class="sidebar sidebar--empty">
+            <div class="side-empty">
+              <Logo size={40} />
+              <p>No lists yet.</p>
+            </div>
+          </aside>
+        </nav>
+        <div class="scrim" onClick={() => app.set({ drawer: false })} />
+        <main class="main">
+          <header class="top">
+            <button class="icon-btn only-mobile" onClick={() => app.set({ drawer: true })} aria-label="Menu">
+              <Menu size={22} />
+            </button>
+          </header>
+          <Banners />
+          <div class="content">
+            <Empty title="Welcome to WoahList" text="Start a list for your crew, or join one with an invite link." face="happy">
+              <button class="btn btn--primary" onClick={() => openModal({ type: "create" })}>
+                <Plus size={18} /> Start a list
+              </button>
+              <button class="btn btn--ghost" onClick={() => openModal({ type: "join" })}>
+                Join with a link
+              </button>
+            </Empty>
+          </div>
+        </main>
+      </div>
+    );
+  }
+
+  const I = CHANNEL_ICON[channel];
+  const hint = isStatus(channel) ? STATUS_INFO[channel].hint : CHANNEL_HINT[channel];
+  const primary =
+    channel === "sites"
+      ? { label: "Add site", icon: Plus, run: () => openModal({ type: "site" }) }
+      : channel === "people"
+        ? { label: "Invite", icon: UserPlus, run: () => openModal({ type: "invite" }) }
+        : { label: "Add", icon: Plus, run: () => openModal({ type: "add" }) };
+  const P = primary.icon;
+
+  return (
+    <div class={cx("app", drawer && "drawer-open", membersOpen && "members-open")}>
+      <nav class="nav">
+        <Rail />
+        <Sidebar />
+      </nav>
+      <div class="scrim" onClick={() => app.set({ drawer: false })} />
+      <main class="main">
+        <header class="top">
+          <button class="icon-btn only-mobile" onClick={() => app.set({ drawer: true })} aria-label="Menu">
+            <Menu size={22} />
+          </button>
+          <div class="top-title" key={channel}>
+            <I size={20} />
+            <h1>{channelLabel(channel)}</h1>
+            <span class="top-hint">{hint}</span>
+          </div>
+          <div class="top-actions">
+            {isStatus(channel) && (
+              <div class={cx("filter", (filterOpen || filter) && "is-open")}>
+                <input
+                  ref={filterRef}
+                  value={filter}
+                  placeholder="Filter"
+                  onInput={(e) => setFilter((e.target as HTMLInputElement).value)}
+                  onBlur={() => !filter && setFilterOpen(false)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      setFilter("");
+                      setFilterOpen(false);
+                      (e.target as HTMLInputElement).blur();
+                    }
+                  }}
+                />
+                <button
+                  class="icon-btn"
+                  {...tip(filter ? "Clear filter" : "Filter (Ctrl+F)", "bottom")}
+                  onClick={() => {
+                    if (filter) setFilter("");
+                    setFilterOpen(!filterOpen || !!filter);
+                    setTimeout(() => filterRef.current?.focus(), 0);
+                  }}
+                >
+                  {filter ? <X size={18} /> : <Search size={18} />}
+                </button>
+              </div>
+            )}
+            <button
+              class={cx("icon-btn only-wide", membersOpen && "is-on")}
+              {...tip(membersOpen ? "Hide people" : "Show people", "bottom")}
+              onClick={() => {
+                sfx.tap();
+                app.set({ members: !membersOpen });
+              }}
+            >
+              <PanelRight size={20} />
+            </button>
+            <button
+              class="btn btn--primary btn--sm top-add"
+              onClick={() => {
+                sfx.open();
+                primary.run();
+              }}
+            >
+              <P size={17} />
+              <span>{primary.label}</span>
+            </button>
+          </div>
+        </header>
+        <Banners />
+        <div class="content" key={tag + channel}>
+          {isStatus(channel) ? (
+            <Board tag={tag} view={view} status={channel} filter={filter} />
+          ) : channel === "sites" ? (
+            <Sites tag={tag} view={view} />
+          ) : channel === "activity" ? (
+            <ActivityFeed view={view} />
+          ) : (
+            <People tag={tag} view={view} />
+          )}
+        </div>
+        <button
+          class="fab only-mobile"
+          aria-label={primary.label}
+          onClick={() => {
+            sfx.open();
+            primary.run();
+          }}
+        >
+          <P size={26} />
+        </button>
+      </main>
+      {membersOpen && channel !== "people" && (
+        <aside class="members only-wide">
+          <People tag={tag} view={view} compact />
+        </aside>
+      )}
+    </div>
+  );
+}
+
+function Banners() {
+  const online = useApp((s) => s.online);
+  const update = useApp((s) => s.update);
+  if (!update && online) return null;
+  return (
+    <div class="banners">
+      {update && (
+        <button class="banner banner--update" onClick={applyUpdate}>
+          <Sparkles size={15} /> A new version of WoahList is ready. <b>Update now</b>
+        </button>
+      )}
+      {!online && (
+        <div class="banner banner--off">
+          <WifiOff size={15} /> You're offline. Changes are saved and will sync when you're back.
+        </div>
+      )}
+    </div>
+  );
+}
+
+function isStatus(ch: string): ch is Status {
+  return ch === "next" || ch === "watching" || ch === "backlog" || ch === "done";
+}
+
+/** A soft ping when someone else changes something in the list you're looking at. */
+function useNotifySound() {
+  const tag = useApp((s) => s.active);
+  const top = useApp((s) => (s.active ? s.views[s.active]?.activity[0] : undefined));
+  const me = useApp((s) => s.me?.pub);
+  const seen = useRef<{ tag: string | null; t: number }>({ tag: null, t: 0 });
+  const lastPing = useRef(0);
+  useEffect(() => {
+    if (!top) return;
+    if (seen.current.tag !== tag) {
+      seen.current = { tag, t: top.t };
+      return;
+    }
+    if (top.t > seen.current.t) {
+      seen.current.t = top.t;
+      if (top.by !== me && Date.now() - lastPing.current > 4000 && Date.now() - top.t < 60_000) {
+        lastPing.current = Date.now();
+        sfx.notify();
+      }
+    }
+  }, [top, tag]);
+}
+
+function Toasts() {
+  const toasts = useApp((s) => s.toasts);
+  return (
+    <div class="toasts" aria-live="polite">
+      {toasts.map((t) => (
+        <ToastItem key={t.id} t={t} />
+      ))}
+    </div>
+  );
+}
+
+function ToastItem({ t }: { t: Toast }) {
+  const [leaving, setLeaving] = useState(false);
+  const [hover, setHover] = useState(false);
+  useEffect(() => {
+    if (hover) return;
+    const timer = setTimeout(() => setLeaving(true), t.ms ?? 3500);
+    return () => clearTimeout(timer);
+  }, [hover]);
+  useEffect(() => {
+    if (!leaving) return;
+    const timer = setTimeout(() => dismissToast(t.id), 220);
+    return () => clearTimeout(timer);
+  }, [leaving]);
+  return (
+    <div class={cx("toast", `toast--${t.kind ?? "info"}`, leaving && "is-leaving")} onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}>
+      <span>{t.text}</span>
+      {t.action && (
+        <button
+          class="toast-act"
+          onClick={() => {
+            t.action!.run();
+            setLeaving(true);
+          }}
+        >
+          {t.action.label}
+        </button>
+      )}
+      <button class="toast-x" onClick={() => setLeaving(true)} aria-label="Dismiss">
+        <X size={14} />
+      </button>
+    </div>
+  );
+}

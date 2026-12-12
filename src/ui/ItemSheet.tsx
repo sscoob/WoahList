@@ -1,0 +1,300 @@
+import { useEffect, useRef, useState } from "preact/hooks";
+import { ArrowUpToLine, ExternalLink, Pencil, Play, Trash, X } from "lucide-preact";
+import { closeModal, toast, useApp } from "../core/store";
+import { editItem, moveToTop, rate, removeItem, restoreItem, setTake, setWatching } from "../core/engine";
+import { KIND_LABEL, STATUSES, STATUS_INFO, colorOf, ratingLabel, type Kind, type Status } from "../core/model";
+import { safeUrl } from "../core/crdt";
+import { prettyHost } from "../core/search";
+import { sfx } from "../core/sfx";
+import { Avatar, Poster, RatingChip, KindIcon, cx, timeAgo, tip } from "./common";
+import { RatingSlider } from "./RatingSlider";
+import { moveItem } from "./Board";
+
+export function ItemSheet({ id }: { id: string }) {
+  const tag = useApp((s) => s.active);
+  const view = useApp((s) => (s.active ? s.views[s.active] : undefined));
+  const me = useApp((s) => s.me);
+  const item = view?.byId.get(id);
+  const [editing, setEditing] = useState(false);
+  const segRef = useRef<HTMLDivElement>(null);
+  const [seg, setSeg] = useState<{ left: number; width: number } | null>(null);
+
+  useEffect(() => {
+    const el = segRef.current?.querySelector<HTMLElement>(".seg-btn.is-active");
+    setSeg(el ? { left: el.offsetLeft, width: el.offsetWidth } : null);
+  }, [item?.status.st, editing]);
+
+  if (!tag || !view || !item || !me) {
+    return (
+      <div class="sheet sheet--gone">
+        <p>This title was removed from the list.</p>
+        <button class="btn" onClick={closeModal}>
+          Close
+        </button>
+      </div>
+    );
+  }
+
+  const myRating = item.ratings[me.pub] ?? null;
+  const members = view.members.filter((m) => !m.left || item.ratings[m.pub] !== undefined);
+  const others = members
+    .filter((m) => m.pub !== me.pub)
+    .sort((a, b) => (item.ratings[b.pub] ?? -99) - (item.ratings[a.pub] ?? -99));
+  const adder = view.memberMap.get(item.by);
+  const mover = view.memberMap.get(item.statusBy);
+  const sites = view.sites;
+
+  const open = (url: string) => {
+    setWatching(item.title);
+    window.open(url, "_blank", "noopener,noreferrer");
+  };
+
+  return (
+    <div class="sheet">
+      <div class="sheet-hero">
+        {item.poster && <div class="sheet-backdrop" style={{ backgroundImage: `url("${item.poster}")` }} />}
+        <button class="icon-btn sheet-close" onClick={closeModal} {...tip("Close")}>
+          <X size={20} />
+        </button>
+        <Poster src={item.poster} title={item.title} kind={item.kind} class="sheet-poster" />
+        <div class="sheet-info">
+          {editing ? (
+            <EditForm
+              initial={item}
+              onDone={(patch) => {
+                setEditing(false);
+                if (patch) {
+                  editItem(tag, item, patch);
+                  sfx.success();
+                }
+              }}
+            />
+          ) : (
+            <>
+              <div class="sheet-kind">
+                <KindIcon kind={item.kind} size={13} />
+                {[KIND_LABEL[item.kind], item.year].filter(Boolean).join(" · ")}
+              </div>
+              <h2 class="sheet-title">{item.title}</h2>
+              {item.sub && <p class="sheet-sub">{item.sub}</p>}
+              <div class="sheet-links">
+                {item.url && (
+                  <button class="btn btn--primary btn--sm" onClick={() => open(item.url!)}>
+                    <Play size={15} /> Open
+                    <small>{prettyHost(item.url)}</small>
+                  </button>
+                )}
+                <button class="btn btn--ghost btn--sm" onClick={() => setEditing(true)}>
+                  <Pencil size={14} /> Edit
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+
+      <div class="sheet-body">
+        <div class="seg" ref={segRef} role="radiogroup" aria-label="Status">
+          {seg && <span class="seg-glider" style={{ transform: `translateX(${seg.left}px)`, width: `${seg.width}px` }} />}
+          {STATUSES.map((st: Status) => (
+            <button
+              key={st}
+              role="radio"
+              aria-checked={item.status.st === st}
+              class={cx("seg-btn", item.status.st === st && "is-active", st === "done" && "seg-btn--done")}
+              onClick={(e) => moveItem(tag, item, st, e.currentTarget)}
+            >
+              {STATUS_INFO[st].short}
+            </button>
+          ))}
+        </div>
+        <div class="sheet-moved">
+          {STATUS_INFO[item.status.st].label} · moved by {mover?.name ?? "someone"} {timeAgo(item.status.at)}
+          {item.status.st === "next" && view.byStatus.next[0]?.id !== item.id && (
+            <button
+              class="link-btn"
+              onClick={() => {
+                moveToTop(tag, item.id);
+                sfx.pop();
+              }}
+            >
+              <ArrowUpToLine size={13} /> Watch this first
+            </button>
+          )}
+        </div>
+
+        <section class="sheet-sec">
+          <h4>Your rating</h4>
+          <RatingSlider
+            value={myRating}
+            onCommit={(v) => {
+              rate(tag, item.id, v);
+            }}
+          />
+          <TakeInput
+            key={item.id}
+            initial={item.takes[me.pub]?.text ?? ""}
+            onSave={(t) => {
+              setTake(tag, item.id, t);
+              sfx.pop();
+            }}
+          />
+          {myRating !== null && item.status.st !== "done" && (
+            <button class="hint-btn" onClick={(e) => moveItem(tag, item, "done", e.currentTarget)}>
+              Rated it? Mark as Finished
+            </button>
+          )}
+        </section>
+
+        <section class="sheet-sec">
+          <div class="sheet-sec-head">
+            <h4>Everyone</h4>
+            {item.avg !== null && (
+              <span class="sheet-avg">
+                Group <RatingChip value={item.avg} size="md" /> <small>{ratingLabel(Math.round(item.avg))}</small>
+              </span>
+            )}
+          </div>
+          <div class="votes">
+            {others.length === 0 && <p class="muted">Nobody else is in this list yet. Invite friends to compare ratings.</p>}
+            {others.map((m) => {
+              const v = item.ratings[m.pub];
+              const take = item.takes[m.pub]?.text;
+              return (
+                <div class={cx("vote", v === undefined && "is-none")} key={m.pub}>
+                  <Avatar name={m.name} color={m.color} size={30} />
+                  <div class="vote-text">
+                    <b style={{ color: colorOf(m.color) }}>{m.name}</b>
+                    {take ? <span class="vote-take">“{take}”</span> : <span class="muted">{v === undefined ? "Hasn't rated" : ratingLabel(v)}</span>}
+                  </div>
+                  {v !== undefined ? <RatingChip value={v} size="md" /> : <span class="rchip rchip--none">–</span>}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {sites.length > 0 && (
+          <section class="sheet-sec">
+            <h4>Watch on</h4>
+            <div class="site-chips">
+              {sites.map((s) => (
+                <button key={s.id} class="site-chip" onClick={() => open(s.url)}>
+                  <img src={favicon(s.url)} alt="" width={16} height={16} referrerpolicy="no-referrer" />
+                  {s.name}
+                  <ExternalLink size={12} />
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+
+        <div class="sheet-foot">
+          <span>
+            Added by <b>{adder?.name ?? "someone"}</b> {timeAgo(item.at)}
+          </span>
+          <button
+            class="btn btn--danger-ghost btn--sm"
+            onClick={() => {
+              removeItem(tag, item.id);
+              sfx.remove();
+              closeModal();
+              toast(`Removed ${item.title}`, {
+                action: {
+                  label: "Undo",
+                  run: () => {
+                    restoreItem(tag, item.id);
+                    sfx.pop();
+                  },
+                },
+                ms: 6000,
+              });
+            }}
+          >
+            <Trash size={14} /> Remove
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function favicon(url: string) {
+  return `https://www.google.com/s2/favicons?sz=64&domain=${encodeURIComponent(prettyHost(url))}`;
+}
+
+function TakeInput({ initial, onSave }: { initial: string; onSave: (t: string) => void }) {
+  const [text, setText] = useState(initial);
+  const saved = useRef(initial);
+  useEffect(() => {
+    if (document.activeElement?.classList.contains("take-input")) return;
+    setText(initial);
+    saved.current = initial;
+  }, [initial]);
+  const save = () => {
+    const t = text.trim();
+    if (t === saved.current) return;
+    saved.current = t;
+    onSave(t);
+  };
+  return (
+    <div class="take">
+      <input
+        class="take-input"
+        value={text}
+        maxLength={280}
+        placeholder="Your hot take (optional)"
+        onInput={(e) => setText((e.target as HTMLInputElement).value)}
+        onBlur={save}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+        }}
+      />
+    </div>
+  );
+}
+
+const KINDS: Kind[] = ["movie", "show", "anime", "video", "book", "game", "other"];
+
+function EditForm({ initial, onDone }: { initial: { title: string; url?: string; kind: Kind }; onDone: (p: { title: string; url?: string; kind: Kind } | null) => void }) {
+  const [title, setTitle] = useState(initial.title);
+  const [url, setUrl] = useState(initial.url ?? "");
+  const [kind, setKind] = useState<Kind>(initial.kind);
+  const [err, setErr] = useState("");
+  const submit = (e: Event) => {
+    e.preventDefault();
+    if (!title.trim()) return setErr("Give it a title.");
+    const u = url.trim();
+    const fixed = u ? safeUrl(/^https?:\/\//i.test(u) ? u : "https://" + u) : undefined;
+    if (u && !fixed) return setErr("That link doesn't look right.");
+    onDone({ title: title.trim(), url: fixed, kind });
+  };
+  return (
+    <form class="edit-form" onSubmit={submit}>
+      <label class="field">
+        <span>Title</span>
+        <input value={title} maxLength={200} onInput={(e) => setTitle((e.target as HTMLInputElement).value)} autoFocus />
+      </label>
+      <label class="field">
+        <span>Link (where to watch)</span>
+        <input value={url} placeholder="https://…" onInput={(e) => setUrl((e.target as HTMLInputElement).value)} />
+      </label>
+      <div class="chips">
+        {KINDS.map((k) => (
+          <button type="button" key={k} class={cx("chip", kind === k && "is-on")} onClick={() => setKind(k)}>
+            {KIND_LABEL[k]}
+          </button>
+        ))}
+      </div>
+      {err && <p class="form-err">{err}</p>}
+      <div class="row-end">
+        <button type="button" class="btn btn--ghost btn--sm" onClick={() => onDone(null)}>
+          Cancel
+        </button>
+        <button type="submit" class="btn btn--primary btn--sm">
+          Save
+        </button>
+      </div>
+    </form>
+  );
+}

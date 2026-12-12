@@ -1,0 +1,66 @@
+// Auto-update. Every push to main redeploys the site; installed apps notice within minutes and swap in
+// the new version on their own (right away at launch, or the next time the window is hidden).
+import { app, toast } from "./store";
+import { CHANGELOG } from "./changelog";
+
+declare const __APP_VERSION__: string;
+declare const __BUILD_ID__: string;
+
+export const VERSION = __APP_VERSION__;
+const BUILD = __BUILD_ID__;
+const BASE = import.meta.env.BASE_URL;
+const bootAt = Date.now();
+let reloading = false;
+
+function reloadNow() {
+  if (reloading) return;
+  reloading = true;
+  document.documentElement.classList.add("is-reloading");
+  setTimeout(() => location.reload(), 180);
+}
+
+export function applyUpdate() {
+  reloadNow();
+}
+
+async function check() {
+  if (reloading || !navigator.onLine) return;
+  try {
+    const res = await fetch(`${BASE}version.json?t=${Date.now()}`, { cache: "no-store" });
+    if (!res.ok) return;
+    const v = (await res.json()) as { version?: string; build?: string };
+    if (!v.build || v.build === BUILD) return;
+    // Fresh launch: just swap before anyone gets into anything.
+    const s = app.get();
+    if (Date.now() - bootAt < 8000 && !s.modal) return reloadNow();
+    if (document.visibilityState === "hidden") return reloadNow();
+    app.set({ update: v.version ?? "new" });
+  } catch {
+    /* offline or blocked; try later */
+  }
+}
+
+export function startUpdates() {
+  if (import.meta.env.DEV) return;
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register(`${BASE}sw.js`, { scope: BASE }).catch(() => {});
+  }
+  void check();
+  setInterval(check, 5 * 60_000);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden" && app.get().update) reloadNow();
+    else if (document.visibilityState === "visible") void check();
+  });
+
+  // Tell people what changed after an update landed.
+  try {
+    const seen = localStorage.getItem("wl:version");
+    localStorage.setItem("wl:version", VERSION);
+    if (seen && seen !== VERSION) {
+      const note = CHANGELOG.find((c) => c.version === VERSION)?.notes[0];
+      setTimeout(() => toast(`Updated to v${VERSION}${note ? ` · ${note}` : ""}`, { kind: "ok", ms: 7000 }), 1200);
+    }
+  } catch {
+    /* storage blocked */
+  }
+}

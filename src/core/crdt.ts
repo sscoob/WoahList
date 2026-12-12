@@ -1,0 +1,335 @@
+// Pure merge logic: validate what members publish, merge registers (newest wins), derive the view.
+import {
+  type ItemBase,
+  type Kind,
+  type Member,
+  type Meta,
+  type Regs,
+  type Site,
+  type Status,
+  type StatusVal,
+  type Winner,
+  COLORS,
+  RATING_MAX,
+  RATING_MIN,
+  STATUSES,
+} from "./model";
+
+const KINDS: Kind[] = ["movie", "show", "anime", "video", "book", "game", "other"];
+const ID = "[a-z0-9]{4,24}";
+const PUB = "[0-9a-f]{64}";
+const KEY_RE = new RegExp(`^(?:meta|[isdl]:${ID}|[rn]:${ID}:${PUB}|m:${PUB})$`);
+const MAX_T = 1e13;
+
+const str = (v: unknown, max: number, min = 0): string | undefined => {
+  if (typeof v !== "string") return undefined;
+  const s = v.trim().slice(0, max);
+  return s.length >= min ? s : undefined;
+};
+
+export function safeUrl(v: unknown, httpsOnly = false): string | undefined {
+  if (typeof v !== "string" || v.length > 2000) return undefined;
+  try {
+    const u = new URL(v);
+    if (u.protocol === "https:" || (!httpsOnly && u.protocol === "http:")) return u.href;
+  } catch {
+    /* not a url */
+  }
+  return undefined;
+}
+
+const int = (v: unknown, lo: number, hi: number): number | undefined =>
+  typeof v === "number" && Number.isInteger(v) && v >= lo && v <= hi ? v : undefined;
+const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+const obj = (v: unknown): Record<string, unknown> | null =>
+  v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+
+function cleanMeta(v: unknown): Meta | undefined {
+  const o = obj(v);
+  const name = str(o?.name, 40, 1);
+  if (!o || !name) return undefined;
+  return { name, icon: str(o.icon, 16) ?? "", color: int(o.color, 0, COLORS.length - 1) ?? 0 };
+}
+
+function cleanItem(v: unknown): ItemBase | undefined {
+  const o = obj(v);
+  const title = str(o?.title, 200, 1);
+  if (!o || !title || !KINDS.includes(o.kind as Kind)) return undefined;
+  const by = typeof o.by === "string" && /^[0-9a-f]{64}$/.test(o.by) ? o.by : undefined;
+  const at = num(o.at);
+  if (!by || at === undefined) return undefined;
+  const item: ItemBase = { title, kind: o.kind as Kind, by, at };
+  const year = int(o.year, 1800, 2300);
+  if (year) item.year = year;
+  const poster = safeUrl(o.poster, true);
+  if (poster) item.poster = poster;
+  const url = safeUrl(o.url);
+  if (url) item.url = url;
+  const sub = str(o.sub, 160);
+  if (sub) item.sub = sub;
+  const src = str(o.src, 120);
+  if (src) item.src = src;
+  return item;
+}
+
+function cleanStatus(v: unknown): StatusVal | undefined {
+  const o = obj(v);
+  if (!o || !STATUSES.includes(o.st as Status)) return undefined;
+  const at = num(o.at);
+  const q = num(o.q);
+  if (at === undefined || q === undefined) return undefined;
+  return { st: o.st as Status, at, q };
+}
+
+function cleanSite(v: unknown): Site | null | undefined {
+  if (v === null) return null;
+  const o = obj(v);
+  const name = str(o?.name, 40, 1);
+  const url = safeUrl(o?.url);
+  return name && url ? { name, url } : undefined;
+}
+
+function cleanMember(v: unknown): Member | undefined {
+  const o = obj(v);
+  const name = str(o?.name, 32, 1);
+  if (!o || !name) return undefined;
+  const m: Member = { name, color: int(o.color, 0, COLORS.length - 1) ?? 0 };
+  const since = num(o.since);
+  if (since !== undefined) m.since = since;
+  if (o.left === true) m.left = true;
+  return m;
+}
+
+/** Validates one register value for its key. undefined = reject. */
+export function cleanValue(key: string, v: unknown): unknown {
+  switch (key[0]) {
+    case "m":
+      return key === "meta" ? cleanMeta(v) : cleanMember(v);
+    case "i":
+      return cleanItem(v);
+    case "s":
+      return cleanStatus(v);
+    case "d":
+      return typeof v === "boolean" ? v : undefined;
+    case "r":
+      return v === null ? null : int(v, RATING_MIN, RATING_MAX);
+    case "n":
+      return typeof v === "string" ? v.trim().slice(0, 280) : undefined;
+    case "l":
+      return cleanSite(v);
+  }
+  return undefined;
+}
+
+/** Keeps only valid registers that `author` is allowed to write. */
+export function sanitizeRegs(raw: unknown, author: string): Regs {
+  const out: Regs = {};
+  const o = obj(raw);
+  if (!o) return out;
+  let n = 0;
+  for (const [key, reg] of Object.entries(o)) {
+    if (++n > 20000) break;
+    if (!KEY_RE.test(key)) continue;
+    if ((key[0] === "r" || key[0] === "n") && !key.endsWith(":" + author)) continue;
+    if (key.startsWith("m:") && key.slice(2) !== author) continue;
+    const r = obj(reg);
+    const t = num(r?.t);
+    if (!r || t === undefined || t <= 0 || t > MAX_T) continue;
+    const v = cleanValue(key, r.v);
+    if (v === undefined) continue;
+    out[key] = { v, t };
+  }
+  return out;
+}
+
+/** Newest write wins; same time -> higher author key wins (every device picks the same). */
+export function putWinner(win: Map<string, Winner>, key: string, v: unknown, t: number, by: string) {
+  const cur = win.get(key);
+  if (!cur || t > cur.t || (t === cur.t && by > cur.by)) win.set(key, { v, t, by });
+}
+
+// ---------------- view ----------------
+
+export interface Item extends ItemBase {
+  id: string;
+  status: StatusVal;
+  statusBy: string;
+  ratings: Record<string, number>;
+  takes: Record<string, { text: string; t: number }>;
+  avg: number | null;
+}
+
+export interface SiteView extends Site {
+  id: string;
+  by: string;
+  t: number;
+}
+
+export interface MemberView extends Member {
+  pub: string;
+  t: number;
+}
+
+export type ActType = "added" | "moved" | "rated" | "take" | "removed" | "site" | "renamed" | "joined";
+export interface Act {
+  key: string;
+  type: ActType;
+  by: string;
+  t: number;
+  itemId?: string;
+  title?: string;
+  status?: Status;
+  rating?: number | null;
+  text?: string;
+}
+
+export interface RoomView {
+  meta: Meta | null;
+  items: Item[];
+  byId: Map<string, Item>;
+  byStatus: Record<Status, Item[]>;
+  sites: SiteView[];
+  members: MemberView[];
+  memberMap: Map<string, MemberView>;
+  activity: Act[];
+  maxT: number;
+}
+
+export function deriveView(win: Map<string, Winner>): RoomView {
+  let maxT = 0;
+  const bases = new Map<string, Winner>();
+  const statuses = new Map<string, Winner>();
+  const removed = new Map<string, Winner>();
+  const ratings = new Map<string, Record<string, number>>();
+  const takes = new Map<string, Record<string, { text: string; t: number }>>();
+  const rateWins: [string, string, Winner][] = [];
+  const sites: SiteView[] = [];
+  const members: MemberView[] = [];
+  let meta: Winner | undefined;
+
+  for (const [key, w] of win) {
+    if (w.t > maxT) maxT = w.t;
+    if (key === "meta") {
+      meta = w;
+      continue;
+    }
+    const [p, id, who] = key.split(":");
+    switch (p) {
+      case "i":
+        bases.set(id, w);
+        break;
+      case "s":
+        statuses.set(id, w);
+        break;
+      case "d":
+        removed.set(id, w);
+        break;
+      case "r":
+        if (typeof w.v === "number") {
+          let m = ratings.get(id);
+          if (!m) ratings.set(id, (m = {}));
+          m[who] = w.v;
+        }
+        rateWins.push([id, who, w]);
+        break;
+      case "n":
+        if (typeof w.v === "string" && w.v) {
+          let m = takes.get(id);
+          if (!m) takes.set(id, (m = {}));
+          m[who] = { text: w.v, t: w.t };
+        }
+        break;
+      case "l":
+        if (w.v) sites.push({ ...(w.v as Site), id, by: w.by, t: w.t });
+        break;
+      case "m":
+        members.push({ ...(w.v as Member), pub: id, t: w.t });
+        break;
+    }
+  }
+
+  const items: Item[] = [];
+  const byId = new Map<string, Item>();
+  const byStatus: Record<Status, Item[]> = { next: [], watching: [], backlog: [], done: [] };
+  for (const [id, w] of bases) {
+    if (removed.get(id)?.v === true) continue;
+    const base = w.v as ItemBase;
+    const sw = statuses.get(id);
+    const status = (sw?.v as StatusVal | undefined) ?? { st: "backlog", at: base.at, q: base.at };
+    const r = ratings.get(id) ?? {};
+    const vals = Object.values(r);
+    const item: Item = {
+      ...base,
+      id,
+      status,
+      statusBy: sw?.by ?? base.by,
+      ratings: r,
+      takes: takes.get(id) ?? {},
+      avg: vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null,
+    };
+    items.push(item);
+    byId.set(id, item);
+    byStatus[status.st].push(item);
+  }
+  byStatus.next.sort((a, b) => a.status.q - b.status.q || a.id.localeCompare(b.id));
+  for (const st of ["watching", "backlog", "done"] as Status[])
+    byStatus[st].sort((a, b) => b.status.at - a.status.at || a.id.localeCompare(b.id));
+  sites.sort((a, b) => a.t - b.t || a.id.localeCompare(b.id));
+  members.sort((a, b) => a.name.localeCompare(b.name));
+
+  // Activity: the latest write of every register, as a readable feed.
+  const activity: Act[] = [];
+  const titleOf = (id: string) => (bases.get(id)?.v as ItemBase | undefined)?.title;
+  for (const [id, w] of bases) {
+    const b = w.v as ItemBase;
+    activity.push({ key: "i:" + id, type: "added", by: b.by, t: b.at, itemId: id, title: b.title });
+  }
+  for (const [id, w] of statuses) {
+    const s = w.v as StatusVal;
+    const title = titleOf(id);
+    const base = bases.get(id)?.v as ItemBase | undefined;
+    // The first status is written together with the add; don't repeat it.
+    if (title && !(base && Math.abs(s.at - base.at) < 2000 && w.by === base.by))
+      activity.push({ key: "s:" + id, type: "moved", by: w.by, t: w.t, itemId: id, title, status: s.st });
+  }
+  for (const [id, who, w] of rateWins) {
+    const title = titleOf(id);
+    if (title && w.v !== null)
+      activity.push({
+        key: `r:${id}:${who}`,
+        type: "rated",
+        by: who,
+        t: w.t,
+        itemId: id,
+        title,
+        rating: w.v as number,
+        text: takes.get(id)?.[who]?.text,
+      });
+  }
+  for (const [id, m] of takes) {
+    const title = titleOf(id);
+    if (!title) continue;
+    for (const [who, tk] of Object.entries(m))
+      if (typeof ratings.get(id)?.[who] !== "number")
+        activity.push({ key: `n:${id}:${who}`, type: "take", by: who, t: tk.t, itemId: id, title, text: tk.text });
+  }
+  for (const [id, w] of removed)
+    if (w.v === true) activity.push({ key: "d:" + id, type: "removed", by: w.by, t: w.t, itemId: id, title: titleOf(id) });
+  for (const s of sites) activity.push({ key: "l:" + s.id, type: "site", by: s.by, t: s.t, title: s.name });
+  for (const m of members) if (!m.left) activity.push({ key: "m:" + m.pub, type: "joined", by: m.pub, t: m.since ?? m.t });
+  if (meta) activity.push({ key: "meta", type: "renamed", by: meta.by, t: meta.t, title: (meta.v as Meta).name });
+  activity.sort((a, b) => b.t - a.t);
+  activity.length = Math.min(activity.length, 150);
+
+  return {
+    meta: (meta?.v as Meta | undefined) ?? null,
+    items,
+    byId,
+    byStatus,
+    sites,
+    members,
+    memberMap: new Map(members.map((m) => [m.pub, m])),
+    activity,
+    maxT,
+  };
+}

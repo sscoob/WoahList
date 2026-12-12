@@ -1,0 +1,128 @@
+import { useState } from "preact/hooks";
+import { Plus } from "lucide-preact";
+import { app, openModal, useApp } from "../core/store";
+import { go, moveRoom, unreadCount } from "../core/engine";
+import { colorOf } from "../core/model";
+import { sfx } from "../core/sfx";
+import { Logo } from "./Logo";
+import { cx, initials, tip } from "./common";
+
+export function Rail() {
+  const order = useApp((s) => s.order);
+  const active = useApp((s) => s.active);
+  const relays = useApp((s) => s.relays);
+  const online = useApp((s) => s.online);
+  const [drag, setDrag] = useState<string | null>(null);
+  const [over, setOver] = useState<number | null>(null);
+
+  const status = !online || relays.connected === 0 ? "off" : relays.connected < 2 ? "weak" : "on";
+  const statusText =
+    status === "off"
+      ? online
+        ? "Connecting to sync servers…"
+        : "Offline. Changes sync when you're back."
+      : `Synced live · ${relays.connected} of ${relays.total} servers`;
+
+  return (
+    <div class="rail">
+      <button
+        class="rail-home"
+        {...tip("WoahList", "right")}
+        onClick={() => {
+          sfx.pop();
+          if (order[0] && !active) go(order[0], "next");
+        }}
+      >
+        <Logo size={48} />
+      </button>
+      <div class="rail-divider" />
+      <div class="rail-list">
+        {order.map((tag, i) => (
+          <RailItem
+            key={tag}
+            tag={tag}
+            active={tag === active}
+            dragging={drag === tag}
+            dropBefore={over === i && drag !== null && drag !== tag}
+            onDragStart={() => setDrag(tag)}
+            onDragOver={() => setOver(i)}
+            onDrop={() => {
+              if (drag && drag !== tag) moveRoom(drag, i > order.indexOf(drag) ? i - 1 : i);
+              setDrag(null);
+              setOver(null);
+            }}
+            onDragEnd={() => {
+              setDrag(null);
+              setOver(null);
+            }}
+          />
+        ))}
+        <button
+          class="rail-btn rail-btn--add"
+          {...tip("New list or join one", "right")}
+          onClick={() => {
+            sfx.tap();
+            openModal({ type: "create" });
+          }}
+        >
+          <Plus size={24} strokeWidth={2.2} />
+        </button>
+      </div>
+      <div class="rail-footer">
+        <span class={`net-dot net-dot--${status}`} tabIndex={0} {...tip(statusText, "right")} />
+      </div>
+    </div>
+  );
+}
+
+function RailItem(props: {
+  tag: string;
+  active: boolean;
+  dragging: boolean;
+  dropBefore: boolean;
+  onDragStart: () => void;
+  onDragOver: () => void;
+  onDrop: () => void;
+  onDragEnd: () => void;
+}) {
+  const { tag, active } = props;
+  const view = useApp((s) => s.views[tag]);
+  const lastRead = useApp((s) => s.lastRead[tag] ?? 0);
+  const me = useApp((s) => s.me?.pub ?? "");
+  const unread = active ? 0 : unreadCount(view, lastRead, me);
+  const name = view?.meta?.name ?? "Loading…";
+  const color = colorOf(view?.meta?.color);
+  return (
+    <div
+      class={cx("rail-item", active && "is-active", unread > 0 && "is-unread", props.dragging && "is-dragging", props.dropBefore && "is-drop")}
+      draggable
+      onDragStart={(e) => {
+        e.dataTransfer?.setData("text/plain", tag);
+        props.onDragStart();
+      }}
+      onDragOver={(e) => {
+        e.preventDefault();
+        props.onDragOver();
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        props.onDrop();
+      }}
+      onDragEnd={props.onDragEnd}
+    >
+      <span class="rail-pill" />
+      <button
+        class="rail-btn rail-btn--list"
+        style={{ "--lc": color }}
+        {...tip(name, "right")}
+        onClick={() => {
+          if (!active) sfx.tap();
+          go(tag, active ? app.get().channel : "next");
+        }}
+      >
+        {view?.meta?.icon ? <span class="rail-emoji">{view.meta.icon}</span> : <span class="rail-initials">{initials(name)}</span>}
+      </button>
+      {unread > 0 && <span class="rail-badge">{unread > 99 ? "99+" : unread}</span>}
+    </div>
+  );
+}

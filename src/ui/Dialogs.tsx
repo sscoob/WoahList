@@ -1,0 +1,652 @@
+import { useEffect, useState } from "preact/hooks";
+import type { ComponentChildren } from "preact";
+import { Check, Copy, Download, KeyRound, Share, Smartphone, X } from "lucide-preact";
+import { app, closeModal, toast, useApp, type Modal } from "../core/store";
+import {
+  codeOf,
+  createRoom,
+  exportTransfer,
+  importTransfer,
+  joinRoom,
+  leaveRoom,
+  removeSite,
+  renameRoom,
+  saveSite,
+  updateMe,
+  updateSettings,
+} from "../core/engine";
+import { inviteLink } from "../core/invite";
+import { COLORS, ROOM_ICONS, colorOf } from "../core/model";
+import { safeUrl } from "../core/crdt";
+import { prettyHost } from "../core/search";
+import { CHANGELOG } from "../core/changelog";
+import { VERSION, applyUpdate } from "../core/update";
+import { sfx } from "../core/sfx";
+import { Avatar, cx, isStandalone, tip } from "./common";
+import { Logo } from "./Logo";
+import { ItemSheet } from "./ItemSheet";
+import { AddDialog } from "./AddDialog";
+import { canPromptInstall, promptInstall } from "./install";
+
+// ---------------- host ----------------
+export function ModalHost() {
+  const modal = useApp((s) => s.modal);
+  const [shown, setShown] = useState<Modal | null>(modal);
+  const [closing, setClosing] = useState(false);
+
+  useEffect(() => {
+    if (modal) {
+      setShown(modal);
+      setClosing(false);
+      return;
+    }
+    if (!shown) return;
+    setClosing(true);
+    const t = setTimeout(() => {
+      setShown(null);
+      setClosing(false);
+    }, 200);
+    return () => clearTimeout(t);
+  }, [modal]);
+
+  useEffect(() => {
+    if (!modal) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        sfx.close();
+        closeModal();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [!!modal]);
+
+  if (!shown) return null;
+  const size = shown.type === "item" ? "lg" : shown.type === "add" ? "add" : "md";
+  return (
+    <div class={cx("modal-root", closing && "is-closing")}>
+      <div
+        class="modal-backdrop"
+        onClick={() => {
+          sfx.close();
+          closeModal();
+        }}
+      />
+      <div class={`modal modal--${size}`} role="dialog" aria-modal="true">
+        {renderModal(shown)}
+      </div>
+    </div>
+  );
+}
+
+function renderModal(m: Modal) {
+  switch (m.type) {
+    case "item":
+      return <ItemSheet id={m.id} />;
+    case "add":
+      return <AddDialog initialQuery={m.query} />;
+    case "create":
+      return <CreateJoin />;
+    case "join":
+      return <CreateJoin joinCode={m.code} />;
+    case "invite":
+      return <Invite />;
+    case "list-settings":
+      return <ListSettings />;
+    case "leave":
+      return <Leave />;
+    case "settings":
+      return <SettingsDialog />;
+    case "site":
+      return <SiteDialog id={m.id} />;
+    case "install":
+      return <InstallHelp />;
+    case "transfer":
+      return <TransferDialog />;
+  }
+}
+
+function Head({ title, sub }: { title: string; sub?: ComponentChildren }) {
+  return (
+    <div class="dlg-head">
+      <div>
+        <h2>{title}</h2>
+        {sub && <p>{sub}</p>}
+      </div>
+      <button class="icon-btn" onClick={closeModal} {...tip("Close")}>
+        <X size={20} />
+      </button>
+    </div>
+  );
+}
+
+// ---------------- create / join ----------------
+export function IconPicker(props: { icon: string; color: number; onIcon: (i: string) => void; onColor: (c: number) => void }) {
+  return (
+    <div class="picker">
+      <div class="picker-preview" style={{ "--lc": colorOf(props.color) }}>
+        {props.icon}
+      </div>
+      <div class="picker-grids">
+        <div class="emoji-grid">
+          {ROOM_ICONS.map((e) => (
+            <button
+              type="button"
+              key={e}
+              class={cx("emoji", props.icon === e && "is-on")}
+              onClick={() => {
+                props.onIcon(e);
+                sfx.tap();
+              }}
+            >
+              {e}
+            </button>
+          ))}
+        </div>
+        <ColorRow value={props.color} onChange={props.onColor} />
+      </div>
+    </div>
+  );
+}
+
+export function ColorRow({ value, onChange }: { value: number; onChange: (c: number) => void }) {
+  return (
+    <div class="colors" role="radiogroup" aria-label="Color">
+      {COLORS.map((c, i) => (
+        <button
+          type="button"
+          key={c}
+          role="radio"
+          aria-checked={value === i}
+          aria-label={`Color ${i + 1}`}
+          class={cx("swatch", value === i && "is-on")}
+          style={{ background: c }}
+          onClick={() => {
+            onChange(i);
+            sfx.tap();
+          }}
+        />
+      ))}
+    </div>
+  );
+}
+
+function CreateJoin({ joinCode }: { joinCode?: string }) {
+  const [tab, setTab] = useState<"create" | "join">(joinCode ? "join" : "create");
+  const [name, setName] = useState("");
+  const [icon, setIcon] = useState(ROOM_ICONS[Math.floor(Math.random() * 6)]);
+  const [color, setColor] = useState(0);
+  const [code, setCode] = useState(joinCode ?? "");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const create = async (e: Event) => {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    const tag = await createRoom(name || `${app.get().me?.name ?? "Our"}'s list`, icon, color);
+    setBusy(false);
+    if (!tag) return;
+    sfx.success();
+    app.set({ modal: { type: "invite" } });
+  };
+
+  const join = async (e: Event) => {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    const r = await joinRoom(code);
+    setBusy(false);
+    if (!r.ok) {
+      setErr(r.error);
+      sfx.error();
+      return;
+    }
+    sfx.success();
+    closeModal();
+    toast(r.already ? "You're already in this list." : "Joined! Loading the list…", { kind: "ok" });
+  };
+
+  return (
+    <div class="dlg">
+      <Head title={tab === "create" ? "Start a new list" : "Join a friend's list"} sub={tab === "create" ? "A list is like a server: invite friends, add stuff, rate it." : "Paste the invite link or code they sent you."} />
+      <div class="tabs">
+        <button class={cx("tab", tab === "create" && "is-on")} onClick={() => setTab("create")}>
+          Create
+        </button>
+        <button class={cx("tab", tab === "join" && "is-on")} onClick={() => setTab("join")}>
+          Join
+        </button>
+      </div>
+      {tab === "create" ? (
+        <form class="dlg-body" onSubmit={create} key="c">
+          <IconPicker icon={icon} color={color} onIcon={setIcon} onColor={setColor} />
+          <label class="field">
+            <span>List name</span>
+            <input value={name} maxLength={40} placeholder="Movie night" autoFocus onInput={(e) => setName((e.target as HTMLInputElement).value)} />
+          </label>
+          <button class="btn btn--primary btn--block" disabled={busy}>
+            Create list
+          </button>
+        </form>
+      ) : (
+        <form class="dlg-body" onSubmit={join} key="j">
+          <label class="field">
+            <span>Invite link or code</span>
+            <input
+              value={code}
+              autoFocus
+              placeholder="https://…#/join/…"
+              onInput={(e) => {
+                setCode((e.target as HTMLInputElement).value);
+                setErr("");
+              }}
+            />
+          </label>
+          {err && <p class="form-err">{err}</p>}
+          <button class="btn btn--primary btn--block" disabled={busy || !code.trim()}>
+            Join list
+          </button>
+        </form>
+      )}
+    </div>
+  );
+}
+
+// ---------------- invite ----------------
+export function CopyField({ value, label }: { value: string; label?: string }) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = value;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    }
+    setCopied(true);
+    sfx.copy();
+    setTimeout(() => setCopied(false), 1600);
+  };
+  return (
+    <div class={cx("copy", copied && "is-copied")}>
+      <input readOnly value={value} onFocus={(e) => (e.target as HTMLInputElement).select()} aria-label={label} />
+      <button class="btn btn--primary btn--sm" onClick={copy}>
+        {copied ? <Check size={16} /> : <Copy size={16} />}
+        {copied ? "Copied" : "Copy"}
+      </button>
+    </div>
+  );
+}
+
+function Invite() {
+  const tag = useApp((s) => s.active);
+  const view = useApp((s) => (s.active ? s.views[s.active] : undefined));
+  if (!tag) return null;
+  const link = inviteLink(codeOf(tag));
+  const canShare = typeof navigator.share === "function";
+  return (
+    <div class="dlg">
+      <Head title={`Invite friends to ${view?.meta?.name ?? "this list"}`} sub="Send them this link. They open it, pick a name, and they're in." />
+      <div class="dlg-body">
+        <CopyField value={link} label="Invite link" />
+        {canShare && (
+          <button
+            class="btn btn--ghost btn--block"
+            onClick={() => navigator.share({ title: "Join my WoahList", text: `Join "${view?.meta?.name ?? "my list"}" on WoahList`, url: link }).catch(() => {})}
+          >
+            <Share size={16} /> Share…
+          </button>
+        )}
+        <p class="note">
+          <KeyRound size={14} /> The link is the key. Anyone who has it can see and edit this list, so only share it with friends.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+// ---------------- list settings ----------------
+function ListSettings() {
+  const tag = useApp((s) => s.active);
+  const meta = useApp((s) => (s.active ? s.views[s.active]?.meta : null));
+  const [name, setName] = useState(meta?.name ?? "");
+  const [icon, setIcon] = useState(meta?.icon ?? "🍿");
+  const [color, setColor] = useState(meta?.color ?? 0);
+  if (!tag) return null;
+  const save = (e: Event) => {
+    e.preventDefault();
+    renameRoom(tag, { name: name.trim() || meta?.name || "Watchlist", icon, color });
+    sfx.success();
+    closeModal();
+  };
+  return (
+    <div class="dlg">
+      <Head title="Edit list" sub="Changes show up for everyone." />
+      <form class="dlg-body" onSubmit={save}>
+        <IconPicker icon={icon} color={color} onIcon={setIcon} onColor={setColor} />
+        <label class="field">
+          <span>List name</span>
+          <input value={name} maxLength={40} onInput={(e) => setName((e.target as HTMLInputElement).value)} />
+        </label>
+        <div class="row-end">
+          <button type="button" class="btn btn--danger-ghost" onClick={() => app.set({ modal: { type: "leave" } })}>
+            Leave list
+          </button>
+          <button class="btn btn--primary">Save</button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function Leave() {
+  const tag = useApp((s) => s.active);
+  const meta = useApp((s) => (s.active ? s.views[s.active]?.meta : null));
+  if (!tag) return null;
+  return (
+    <div class="dlg">
+      <Head title={`Leave ${meta?.name ?? "this list"}?`} />
+      <div class="dlg-body">
+        <p class="muted">It disappears from this device. Your ratings stay for the group. You can come back any time with the invite link.</p>
+        <div class="row-end">
+          <button class="btn btn--ghost" onClick={closeModal}>
+            Stay
+          </button>
+          <button
+            class="btn btn--danger"
+            onClick={() => {
+              sfx.remove();
+              void leaveRoom(tag);
+            }}
+          >
+            Leave
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------------- sites ----------------
+function SiteDialog({ id }: { id?: string }) {
+  const tag = useApp((s) => s.active);
+  const site = useApp((s) => (s.active && id ? s.views[s.active]?.sites.find((x) => x.id === id) : undefined));
+  const [name, setName] = useState(site?.name ?? "");
+  const [url, setUrl] = useState(site?.url ?? "");
+  const [err, setErr] = useState("");
+  if (!tag) return null;
+  const save = (e: Event) => {
+    e.preventDefault();
+    const u = url.trim();
+    const fixed = safeUrl(/^https?:\/\//i.test(u) ? u : "https://" + u);
+    if (!u || !fixed || !prettyHost(fixed).includes(".")) return setErr("That link doesn't look right. Try something like netflix.com");
+    const host = prettyHost(fixed);
+    const nm = name.trim() || host.split(".")[0].replace(/^./, (c) => c.toUpperCase());
+    saveSite(tag, id, nm, fixed);
+    sfx.success();
+    closeModal();
+  };
+  return (
+    <div class="dlg">
+      <Head title={id ? "Edit site" : "Add a site"} sub="A quick way for everyone to jump to where you watch." />
+      <form class="dlg-body" onSubmit={save}>
+        <label class="field">
+          <span>Link</span>
+          <input
+            value={url}
+            autoFocus
+            placeholder="netflix.com"
+            onInput={(e) => {
+              setUrl((e.target as HTMLInputElement).value);
+              setErr("");
+            }}
+          />
+        </label>
+        <label class="field">
+          <span>Name (optional)</span>
+          <input value={name} maxLength={40} placeholder="Netflix" onInput={(e) => setName((e.target as HTMLInputElement).value)} />
+        </label>
+        {err && <p class="form-err">{err}</p>}
+        <div class="row-end">
+          {id && (
+            <button
+              type="button"
+              class="btn btn--danger-ghost"
+              onClick={() => {
+                removeSite(tag, id);
+                sfx.remove();
+                closeModal();
+              }}
+            >
+              Remove
+            </button>
+          )}
+          <button class="btn btn--primary">{id ? "Save" : "Add site"}</button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+// ---------------- settings ----------------
+function SettingsDialog() {
+  const me = useApp((s) => s.me);
+  const settings = useApp((s) => s.settings);
+  const update = useApp((s) => s.update);
+  const [name, setName] = useState(me?.name ?? "");
+  const [color, setColor] = useState(me?.color ?? 0);
+  if (!me) return null;
+  const dirty = name.trim() !== me.name || color !== me.color;
+  return (
+    <div class="dlg">
+      <Head title="Settings" />
+      <div class="dlg-body">
+        <div class="set-profile">
+          <Avatar name={name || "?"} color={color} size={56} />
+          <div class="set-profile-fields">
+            <label class="field">
+              <span>Your name</span>
+              <input value={name} maxLength={32} onInput={(e) => setName((e.target as HTMLInputElement).value)} />
+            </label>
+            <ColorRow value={color} onChange={setColor} />
+          </div>
+        </div>
+        {dirty && (
+          <button
+            class="btn btn--primary btn--block"
+            disabled={!name.trim()}
+            onClick={() => {
+              updateMe(name, color);
+              sfx.success();
+              toast("Profile updated", { kind: "ok" });
+            }}
+          >
+            Save profile
+          </button>
+        )}
+
+        <div class="set-row">
+          <div>
+            <b>Sounds</b>
+            <small>Soft clicks and chimes</small>
+          </div>
+          <button
+            class={cx("switch", settings.sound && "is-on")}
+            role="switch"
+            aria-checked={settings.sound}
+            onClick={() => {
+              updateSettings({ sound: !settings.sound });
+              if (!settings.sound) setTimeout(() => sfx.pop(), 10);
+            }}
+          >
+            <span />
+          </button>
+        </div>
+        {settings.sound && (
+          <div class="set-row">
+            <div>
+              <b>Volume</b>
+            </div>
+            <input
+              type="range"
+              class="range"
+              min={0.1}
+              max={1}
+              step={0.05}
+              value={settings.volume}
+              onInput={(e) => updateSettings({ volume: Number((e.target as HTMLInputElement).value) })}
+              onChange={() => sfx.pop()}
+            />
+          </div>
+        )}
+
+        {!isStandalone() && (
+          <div class="set-row">
+            <div>
+              <b>Install the app</b>
+              <small>Opens in its own window, updates itself</small>
+            </div>
+            <button class="btn btn--ghost btn--sm" onClick={() => void promptInstall()}>
+              <Download size={15} /> Install
+            </button>
+          </div>
+        )}
+        <div class="set-row">
+          <div>
+            <b>Use on another device</b>
+            <small>Move your name, ratings and lists</small>
+          </div>
+          <button class="btn btn--ghost btn--sm" onClick={() => app.set({ modal: { type: "transfer" } })}>
+            <Smartphone size={15} /> Transfer
+          </button>
+        </div>
+
+        <div class="about">
+          <Logo size={36} />
+          <div>
+            <b>WoahList v{VERSION}</b>
+            <small>{update ? `v${update} is ready` : "Up to date. Updates install themselves."}</small>
+          </div>
+          {update && (
+            <button class="btn btn--primary btn--sm" onClick={applyUpdate}>
+              Update now
+            </button>
+          )}
+        </div>
+        <details class="changelog">
+          <summary>What's new</summary>
+          {CHANGELOG.map((c) => (
+            <div key={c.version}>
+              <b>
+                v{c.version} <small>{c.date}</small>
+              </b>
+              <ul>
+                {c.notes.map((n) => (
+                  <li key={n}>{n}</li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </details>
+      </div>
+    </div>
+  );
+}
+
+function TransferDialog() {
+  const [show, setShow] = useState(false);
+  const [input, setInput] = useState("");
+  const [err, setErr] = useState("");
+  return (
+    <div class="dlg">
+      <Head title="Use on another device" sub="Your profile lives on this device. A transfer code copies it, with all your lists, to another one." />
+      <div class="dlg-body">
+        <p class="note">
+          <KeyRound size={14} /> Treat this code like a password. Anyone with it can act as you.
+        </p>
+        {show ? (
+          <CopyField value={exportTransfer()} label="Transfer code" />
+        ) : (
+          <button class="btn btn--ghost btn--block" onClick={() => setShow(true)}>
+            Show my transfer code
+          </button>
+        )}
+        <div class="side-cat">On the new device</div>
+        <p class="muted small">
+          Open WoahList there and choose "I have a transfer code" on the welcome screen. Or paste a code here to switch this device to that profile.
+        </p>
+        <label class="field">
+          <span>Paste a transfer code</span>
+          <input
+            value={input}
+            placeholder="WLT1.…"
+            onInput={(e) => {
+              setInput((e.target as HTMLInputElement).value);
+              setErr("");
+            }}
+          />
+        </label>
+        {err && <p class="form-err">{err}</p>}
+        <button
+          class="btn btn--primary btn--block"
+          disabled={!input.trim()}
+          onClick={async () => {
+            if (await importTransfer(input)) {
+              sfx.success();
+              closeModal();
+              toast("Profile moved to this device", { kind: "ok" });
+            } else {
+              sfx.error();
+              setErr("That code doesn't look right.");
+            }
+          }}
+        >
+          Use this profile
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function InstallHelp() {
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  return (
+    <div class="dlg">
+      <Head title="Install WoahList" sub="One-time install. After that it updates itself." />
+      <div class="dlg-body">
+        {canPromptInstall() ? (
+          <button class="btn btn--primary btn--block" onClick={() => void promptInstall()}>
+            <Download size={16} /> Install now
+          </button>
+        ) : ios ? (
+          <ol class="steps">
+            <li>
+              Tap the <b>Share</b> button <Share size={14} /> in Safari.
+            </li>
+            <li>
+              Choose <b>Add to Home Screen</b>.
+            </li>
+            <li>
+              Open WoahList from your home screen. If you joined a list in Safari, paste the invite link again inside the app.
+            </li>
+          </ol>
+        ) : (
+          <ol class="steps">
+            <li>
+              Open this page in <b>Chrome, Edge or Brave</b>.
+            </li>
+            <li>
+              Click the <b>install icon</b> at the right end of the address bar (or menu → <b>Install WoahList</b>).
+            </li>
+            <li>That's it. It opens in its own window and updates itself.</li>
+          </ol>
+        )}
+      </div>
+    </div>
+  );
+}
