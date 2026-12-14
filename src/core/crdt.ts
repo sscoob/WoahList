@@ -13,6 +13,7 @@ import {
   RATING_MAX,
   RATING_MIN,
   STATUSES,
+  isFmt,
 } from "./model";
 
 const KINDS: Kind[] = ["movie", "show", "anime", "video", "book", "game", "other"];
@@ -59,6 +60,7 @@ function cleanItem(v: unknown): ItemBase | undefined {
   const at = num(o.at);
   if (!by || at === undefined) return undefined;
   const item: ItemBase = { title, kind: o.kind as Kind, by, at };
+  if (item.kind === "book" && isFmt(o.fmt)) item.fmt = o.fmt;
   const year = int(o.year, 1800, 2300);
   if (year) item.year = year;
   const poster = safeUrl(o.poster, true);

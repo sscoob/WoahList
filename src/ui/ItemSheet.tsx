@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { ArrowDown, ArrowUp, ArrowUpToLine, Check, Copy, ExternalLink, Pencil, Play, Trash, X } from "lucide-preact";
 import { closeModal, toast, useApp } from "../core/store";
 import { editItem, moveInNext, moveToTop, rate, removeItem, restoreItem, setTake, setWatching } from "../core/engine";
-import { KIND_LABEL, STATUSES, STATUS_INFO, colorOf, ratingLabel, type Kind, type Status } from "../core/model";
+import { CATS, CAT_LABEL, STATUSES, STATUS_INFO, catOf, colorOf, isReading, ratingLabel, splitCat, type Cat, type Fmt, type Kind, type Status } from "../core/model";
 import { safeUrl } from "../core/crdt";
 import { prettyHost, siteSearchUrl } from "../core/search";
 import { sfx } from "../core/sfx";
@@ -83,7 +83,7 @@ export function ItemSheet({ id }: { id: string }) {
         >
           <X size={20} />
         </button>
-        <Poster src={item.poster} title={item.title} kind={item.kind} class="sheet-poster" />
+        <Poster src={item.poster} title={item.title} kind={catOf(item)} class="sheet-poster" />
         <div class="sheet-info">
           {editing ? (
             <EditForm
@@ -99,8 +99,8 @@ export function ItemSheet({ id }: { id: string }) {
           ) : (
             <>
               <div class="sheet-kind">
-                <KindIcon kind={item.kind} size={13} />
-                {[KIND_LABEL[item.kind], item.year].filter(Boolean).join(" · ")}
+                <KindIcon kind={catOf(item)} size={13} />
+                {[CAT_LABEL[catOf(item)], item.year].filter(Boolean).join(" · ")}
               </div>
               <h2 class="sheet-title">{item.title}</h2>
               {item.sub && <p class="sheet-sub">{item.sub}</p>}
@@ -235,10 +235,10 @@ export function ItemSheet({ id }: { id: string }) {
 
         {sites.length > 0 && (
           <section class="sheet-sec">
-            <h4>Watch on</h4>
+            <h4>{isReading(catOf(item)) ? "Read on" : "Watch on"}</h4>
             <div class="site-chips">
               {sites.map((s) => {
-                const target = siteSearchUrl(s.url, item.title);
+                const target = siteSearchUrl(s.url, item.title, isReading(catOf(item)));
                 return (
                   <button
                     key={s.id}
@@ -331,12 +331,12 @@ function TakeInput({ initial, onSave }: { initial: string; onSave: (t: string) =
   );
 }
 
-const KINDS: Kind[] = ["movie", "show", "anime", "video", "book", "game", "other"];
+type EditPatch = { title: string; url?: string; kind: Kind; fmt?: Fmt };
 
-function EditForm({ initial, onDone }: { initial: { title: string; url?: string; kind: Kind }; onDone: (p: { title: string; url?: string; kind: Kind } | null) => void }) {
+function EditForm({ initial, onDone }: { initial: { title: string; url?: string; kind: Kind; fmt?: Fmt }; onDone: (p: EditPatch | null) => void }) {
   const [title, setTitle] = useState(initial.title);
   const [url, setUrl] = useState(initial.url ?? "");
-  const [kind, setKind] = useState<Kind>(initial.kind);
+  const [cat, setCat] = useState<Cat>(catOf(initial));
   const [err, setErr] = useState("");
   const submit = (e: Event) => {
     e.preventDefault();
@@ -344,7 +344,8 @@ function EditForm({ initial, onDone }: { initial: { title: string; url?: string;
     const u = url.trim();
     const fixed = u ? safeUrl(/^https?:\/\//i.test(u) ? u : "https://" + u) : undefined;
     if (u && !fixed) return setErr("That link doesn't look right.");
-    onDone({ title: title.trim(), url: fixed, kind });
+    const { kind, fmt } = splitCat(cat);
+    onDone({ title: title.trim(), url: fixed, kind, fmt });
   };
   return (
     <form class="edit-form" onSubmit={submit}>
@@ -353,13 +354,13 @@ function EditForm({ initial, onDone }: { initial: { title: string; url?: string;
         <input value={title} maxLength={200} onInput={(e) => setTitle((e.target as HTMLInputElement).value)} autoFocus />
       </label>
       <label class="field">
-        <span>Link (where to watch)</span>
+        <span>{isReading(cat) ? "Link (where to read)" : "Link (where to watch)"}</span>
         <input value={url} placeholder="https://…" onInput={(e) => setUrl((e.target as HTMLInputElement).value)} />
       </label>
-      <div class="chips">
-        {KINDS.map((k) => (
-          <button type="button" key={k} class={cx("chip", kind === k && "is-on")} onClick={() => setKind(k)}>
-            {KIND_LABEL[k]}
+      <div class="chips" role="radiogroup" aria-label="Type">
+        {CATS.map((k) => (
+          <button type="button" role="radio" aria-checked={cat === k} key={k} class={cx("chip", cat === k && "is-on")} onClick={() => setCat(k)}>
+            {CAT_LABEL[k]}
           </button>
         ))}
       </div>

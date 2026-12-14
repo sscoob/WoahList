@@ -765,6 +765,7 @@ export function addResults(tag: string, results: Result[], st: Status): number {
   results.forEach((r, i) => {
     if (rt.view.byId.has(r.id)) return;
     const base: ItemBase = { title: r.title, kind: r.kind, by: me!.pub, at: now + i };
+    if (r.kind === "book" && r.fmt) base.fmt = r.fmt;
     if (r.year) base.year = r.year;
     if (r.poster) base.poster = r.poster;
     if (r.url) base.url = r.url;
@@ -790,12 +791,13 @@ export function addCustom(tag: string, title: string, kind: ItemBase["kind"], ur
   return id;
 }
 
-export function editItem(tag: string, item: Item, patch: Partial<Pick<ItemBase, "title" | "url" | "kind">>) {
+export function editItem(tag: string, item: Item, patch: Partial<Pick<ItemBase, "title" | "url" | "kind" | "fmt">>) {
   const base: ItemBase = {
     title: item.title,
     kind: item.kind,
     by: item.by,
     at: item.at,
+    ...(item.fmt ? { fmt: item.fmt } : {}),
     ...(item.year ? { year: item.year } : {}),
     ...(item.poster ? { poster: item.poster } : {}),
     ...(item.url ? { url: item.url } : {}),
@@ -804,6 +806,7 @@ export function editItem(tag: string, item: Item, patch: Partial<Pick<ItemBase, 
     ...patch,
   };
   if (!base.url) delete base.url;
+  if (!base.fmt || base.kind !== "book") delete base.fmt;
   write(tag, [["i:" + item.id, base]]);
 }
 

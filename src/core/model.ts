@@ -3,7 +3,7 @@
 //
 // Keys:
 //   meta                 { name, icon, color }        anyone
-//   i:<id>               ItemBase                     anyone
+//   i:<id>               ItemBase (fmt added in 0.4)  anyone
 //   s:<id>               StatusVal                    anyone
 //   d:<id>               boolean (removed)            anyone
 //   r:<id>:<pub>         -10..11 | null (rating)      only <pub>
@@ -13,10 +13,15 @@
 
 export type Status = "next" | "watching" | "backlog" | "done";
 export type Kind = "movie" | "show" | "anime" | "video" | "book" | "game" | "other";
+/** Finer reading format. Only stored with kind "book" (older apps just show "Book"). */
+export type Fmt = "manga" | "manhwa" | "manhua" | "comic" | "novel" | "lnovel" | "wnovel";
+/** What the UI shows: the kind, or the reading format for books. */
+export type Cat = Kind | Fmt;
 
 export interface ItemBase {
   title: string;
   kind: Kind;
+  fmt?: Fmt;
   year?: number;
   poster?: string;
   url?: string;
@@ -81,7 +86,7 @@ export const STATUS_INFO: Record<Status, { label: string; short: string; hint: s
     label: "Not Watched",
     short: "Not watched",
     hint: "Everything we want to see someday.",
-    empty: "The backlog is empty. Add anything: movies, shows, anime, YouTube links.",
+    empty: "The backlog is empty. Add anything: movies, shows, anime, manga, novels, YouTube links.",
   },
   done: {
     label: "Finished",
@@ -100,6 +105,28 @@ export const KIND_LABEL: Record<Kind, string> = {
   game: "Game",
   other: "Other",
 };
+
+export const FMTS: Fmt[] = ["manga", "manhwa", "manhua", "comic", "novel", "lnovel", "wnovel"];
+export const COMIC_FMTS: Fmt[] = ["manga", "manhwa", "manhua", "comic"];
+
+export const CAT_LABEL: Record<Cat, string> = {
+  ...KIND_LABEL,
+  manga: "Manga",
+  manhwa: "Manhwa",
+  manhua: "Manhua",
+  comic: "Comic",
+  novel: "Novel",
+  lnovel: "Light novel",
+  wnovel: "Web novel",
+};
+
+/** Every type a title can have, in the order the UI lists them. */
+export const CATS: Cat[] = ["movie", "show", "anime", "manga", "manhwa", "manhua", "novel", "lnovel", "wnovel", "comic", "book", "video", "game", "other"];
+
+export const catOf = (i: { kind: Kind; fmt?: Fmt }): Cat => (i.kind === "book" && i.fmt ? i.fmt : i.kind);
+export const isFmt = (c: unknown): c is Fmt => FMTS.includes(c as Fmt);
+export const splitCat = (c: Cat): { kind: Kind; fmt?: Fmt } => (isFmt(c) ? { kind: "book", fmt: c } : { kind: c });
+export const isReading = (c: Cat) => c === "book" || isFmt(c);
 
 /** Member and watchlist colors. Index is what's stored. */
 export const COLORS = ["#ffc53d", "#ff6b6b", "#ff8fd0", "#b18cff", "#5b8cff", "#3dd6f5", "#3ddc97", "#a3e635", "#f2f2f2"];

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ArrowUpDown, ChevronDown, CircleCheck, CircleDashed, CirclePlay, Dices, ListOrdered, Plus } from "lucide-preact";
 import { openModal, toast, useApp } from "../core/store";
 import { reorderNext, setStatus } from "../core/engine";
-import { KIND_LABEL, STATUS_INFO, colorOf, type Kind, type Status } from "../core/model";
+import { CATS, CAT_LABEL, STATUS_INFO, catOf, colorOf, type Cat, type Status } from "../core/model";
 import type { Item, RoomView } from "../core/crdt";
 import { sfx } from "../core/sfx";
 import { Empty, KindIcon, Poster, RatingChip, centerOf, confetti, cx, reduceMotion, tip, useFlip } from "./common";
@@ -30,7 +30,7 @@ export function moveItem(tag: string, item: Item, st: Status, from?: Element | n
 
 export function Board({ tag, view, status, filter }: { tag: string; view: RoomView; status: Status; filter: string }) {
   const items = view.byStatus[status];
-  const [kind, setKind] = useState<Kind | "all">("all");
+  const [kind, setKind] = useState<Cat | "all">("all");
   const [sort, setSort] = useState<SortKey>("default");
   const [spotId, setSpotId] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
@@ -41,9 +41,9 @@ export function Board({ tag, view, status, filter }: { tag: string; view: RoomVi
   const synced = useApp((s) => s.synced[tag]);
 
   const kinds = useMemo(() => {
-    const present = new Set<Kind>();
-    for (const it of items) present.add(it.kind);
-    return [...present];
+    const present = new Set<Cat>();
+    for (const it of items) present.add(catOf(it));
+    return CATS.filter((c) => present.has(c));
   }, [items]);
 
   // Reset kind filter if that kind disappears from this channel.
@@ -60,7 +60,7 @@ export function Board({ tag, view, status, filter }: { tag: string; view: RoomVi
   const f = filter.trim().toLowerCase();
   const shown = useMemo(() => {
     let list = items;
-    if (kind !== "all") list = list.filter((i) => i.kind === kind);
+    if (kind !== "all") list = list.filter((i) => catOf(i) === kind);
     if (f) list = list.filter((i) => i.title.toLowerCase().includes(f));
     if (sort === "default") return list;
     const copy = [...list];
@@ -162,7 +162,7 @@ export function Board({ tag, view, status, filter }: { tag: string; view: RoomVi
                   }}
                 >
                   <KindIcon kind={k} size={13} />
-                  {KIND_LABEL[k]}
+                  {CAT_LABEL[k]}
                 </button>
               ))}
             </div>
@@ -198,7 +198,7 @@ export function Board({ tag, view, status, filter }: { tag: string; view: RoomVi
       {!shown.length ? (
         <Empty
           title="No matches"
-          text={f ? `Nothing here matches “${filter}”.` : `No ${KIND_LABEL[kind as Kind].toLowerCase()} titles here.`}
+          text={f ? `Nothing here matches “${filter}”.` : `No ${CAT_LABEL[kind as Cat].toLowerCase()} titles here.`}
         >
           {kind !== "all" && (
             <button class="btn btn--ghost btn--sm" onClick={() => setKind("all")}>
@@ -308,7 +308,7 @@ function Card(props: {
         aria-label={`Open ${item.title}`}
       >
         <div class="card-poster">
-          <Poster src={item.poster} title={item.title} kind={item.kind} />
+          <Poster src={item.poster} title={item.title} kind={catOf(item)} />
           {props.rank !== undefined && <span class="card-rank">{props.rank}</span>}
           {item.avg !== null && (
             <span class="card-score">
@@ -327,8 +327,8 @@ function Card(props: {
         </div>
         <div class="card-title">{item.title}</div>
         <div class="card-meta">
-          <KindIcon kind={item.kind} size={12} />
-          <span>{[item.year, KIND_LABEL[item.kind]].filter(Boolean).join(" · ")}</span>
+          <KindIcon kind={catOf(item)} size={12} />
+          <span>{[item.year, CAT_LABEL[catOf(item)]].filter(Boolean).join(" · ")}</span>
         </div>
       </button>
       <div class="card-actions">

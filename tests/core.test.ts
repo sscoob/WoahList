@@ -179,12 +179,11 @@ describe("search parsing", () => {
       ],
     },
   };
-  it("keeps media, drops people, cleans titles", () => {
+  it("keeps media, drops people and loose matches, cleans titles", () => {
     const r = parseWiki(wiki, "project hail mary");
     expect(r.map((x) => [x.title, x.kind, x.year])).toEqual([
       ["Project Hail Mary", "movie", 2026],
       ["Project Hail Mary", "book", 2021],
-      ["Severance", "show", undefined],
     ]);
     expect(r[1].poster).toBe("https://upload.wikimedia.org/a.jpg");
   });

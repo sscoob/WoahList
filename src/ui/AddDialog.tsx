@@ -2,12 +2,12 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Check, LoaderCircle, Plus, Search, X } from "lucide-preact";
 import { app, closeModal, toast, useApp } from "../core/store";
 import { addResults } from "../core/engine";
-import { STATUSES, STATUS_INFO, type Status } from "../core/model";
-import { idFor, isLink, norm, search, type Result } from "../core/search";
+import { CAT_LABEL, STATUSES, STATUS_INFO, catOf, splitCat, type Status } from "../core/model";
+import { TABS, detailLine, idFor, isLink, norm, sameWork, search, splitTypeWord, tabOf, type Result } from "../core/search";
 import { sfx } from "../core/sfx";
 import { KindIcon, Poster, cx, tip } from "./common";
 
-const EXAMPLES = ["Project Hail Mary", "Frieren", "Severance", "Spider-Verse", "Arcane"];
+const EXAMPLES = ["Inception", "Frieren", "Solo Leveling", "Severance", "Omniscient Reader", "Project Hail Mary"];
 
 export function AddDialog({ initialQuery }: { initialQuery?: string }) {
   const tag = useApp((s) => s.active);
@@ -18,14 +18,29 @@ export function AddDialog({ initialQuery }: { initialQuery?: string }) {
   const [failed, setFailed] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [searched, setSearched] = useState("");
+  const [tab, setTab] = useState("all");
   const [picked, setPicked] = useState<Map<string, Result>>(new Map());
   const [cursor, setCursor] = useState(0);
   const [target, setTarget] = useState<Status>((STATUSES as string[]).includes(channel) ? (channel as Status) : "next");
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
+  const parsed = useMemo(() => splitTypeWord(q), [q]);
+  // True while the tab was picked by a type word in the query ("... manhwa"), so removing the word resets it.
+  const autoTab = useRef(false);
+  // Early results are on screen while slow sources finish / the person has clicked or moved through them.
+  const shownEarly = useRef(false);
+  const touched = useRef(false);
+
   useEffect(() => {
-    const query = q.trim();
+    const query = parsed.query;
+    if (parsed.tab) {
+      setTab(parsed.tab);
+      autoTab.current = true;
+    } else if (autoTab.current) {
+      setTab("all");
+      autoTab.current = false;
+    }
     if (!query) {
       setResults([]);
       setFailed([]);
@@ -38,26 +53,37 @@ export function AddDialog({ initialQuery }: { initialQuery?: string }) {
     setResults([]);
     setFailed([]);
     setSearched("");
+    shownEarly.current = false;
+    touched.current = false;
     const t = setTimeout(
       async () => {
         try {
-          const out = await search(query, ctrl.signal);
+          const out = await search(query, ctrl.signal, (early) => {
+            if (ctrl.signal.aborted) return;
+            shownEarly.current = true;
+            setResults(early.results);
+            setSearched(q.trim());
+            setCursor(0);
+          });
           if (ctrl.signal.aborted) return;
-          setResults(out.results);
+          // Late results re-sort the list only if the person hasn't started using it; otherwise they go at the end.
+          setResults((prev) =>
+            shownEarly.current && touched.current ? [...prev, ...out.results.filter((r) => !prev.some((p) => p.id === r.id || sameWork(p, r)))] : out.results,
+          );
           setFailed(out.failed);
-          setSearched(query);
-          setCursor(0);
+          setSearched(q.trim());
+          if (!touched.current) setCursor(0);
         } catch {
           if (!ctrl.signal.aborted) {
             setResults([]);
             setFailed(["search"]);
-            setSearched(query);
+            setSearched(q.trim());
           }
         } finally {
           if (!ctrl.signal.aborted) setLoading(false);
         }
       },
-      isLink(query) ? 50 : 320,
+      isLink(query) ? 50 : 400,
     );
     return () => {
       clearTimeout(t);
@@ -65,17 +91,38 @@ export function AddDialog({ initialQuery }: { initialQuery?: string }) {
     };
   }, [q]);
 
+  const counts = useMemo(() => {
+    const c = new Map<string, number>();
+    for (const r of results) c.set(tabOf(r), (c.get(tabOf(r)) ?? 0) + 1);
+    return c;
+  }, [results]);
+
+  const shownTabs = TABS.filter((t) => counts.get(t.id) || t.id === tab);
+  const tabInfo = TABS.find((t) => t.id === tab);
+
   const custom: Result | null = useMemo(() => {
-    const t = searched.trim();
+    const t = splitTypeWord(searched).query;
     if (!t || isLink(t)) return null;
     const src = "custom:" + (norm(t) || t.toLowerCase());
-    return { id: idFor(src), src, title: t, kind: "other", source: "Your entry", score: 0 };
-  }, [searched]);
+    const cat = tabInfo?.cats[0] ?? "other";
+    return { id: idFor(src), src, title: t, ...splitCat(cat), source: "Your entry", score: 0 };
+  }, [searched, tabInfo]);
 
-  const rows = custom ? [...results, custom] : results;
+  const filtered = tab === "all" ? results : results.filter((r) => tabOf(r) === tab);
+  const rows = custom ? [...filtered, custom] : filtered;
 
-  const inList = (r: Result) => !!view?.byId.has(r.id);
+  // Already in the list: same id, or the same work added from another source.
+  const inListIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (!view) return ids;
+    const items = [...view.byId.values()];
+    for (const r of results) if (view.byId.has(r.id) || items.some((i) => sameWork(i, r))) ids.add(r.id);
+    return ids;
+  }, [results, view]);
+
+  const inList = (r: Result) => inListIds.has(r.id) || !!view?.byId.has(r.id);
   const toggle = (r: Result) => {
+    touched.current = true;
     if (inList(r)) return;
     setPicked((prev) => {
       const next = new Map(prev);
@@ -88,6 +135,15 @@ export function AddDialog({ initialQuery }: { initialQuery?: string }) {
       }
       return next;
     });
+  };
+
+  const pickTab = (id: string) => {
+    sfx.tap();
+    autoTab.current = false;
+    touched.current = true;
+    setTab(id);
+    setCursor(0);
+    listRef.current?.scrollTo({ top: 0 });
   };
 
   const submit = () => {
@@ -105,9 +161,11 @@ export function AddDialog({ initialQuery }: { initialQuery?: string }) {
   const onKey = (e: KeyboardEvent) => {
     if (e.key === "ArrowDown") {
       e.preventDefault();
+      touched.current = true;
       setCursor((c) => Math.min(rows.length - 1, c + 1));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
+      touched.current = true;
       setCursor((c) => Math.max(0, c - 1));
     } else if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) {
       e.preventDefault();
@@ -136,7 +194,7 @@ export function AddDialog({ initialQuery }: { initialQuery?: string }) {
             ref={inputRef}
             value={q}
             autoFocus
-            placeholder="Search movies, shows, anime… or paste a link"
+            placeholder="Search movies, shows, anime, manga, novels… or paste a link"
             onInput={(e) => setQ((e.target as HTMLInputElement).value)}
             onKeyDown={onKey}
             aria-label="Search"
@@ -166,6 +224,20 @@ export function AddDialog({ initialQuery }: { initialQuery?: string }) {
         </button>
       </div>
 
+      {results.length > 0 && (
+        <div class="add-tabs" role="tablist" aria-label="Filter results by type">
+          <button role="tab" aria-selected={tab === "all"} class={cx("chip", tab === "all" && "is-on")} onClick={() => pickTab("all")}>
+            All <span class="add-count">{results.length}</span>
+          </button>
+          {shownTabs.map((t) => (
+            <button key={t.id} role="tab" aria-selected={tab === t.id} class={cx("chip", tab === t.id && "is-on")} onClick={() => pickTab(tab === t.id ? "all" : t.id)}>
+              <KindIcon kind={t.cats[0]} size={13} />
+              {t.label} <span class="add-count">{counts.get(t.id) ?? 0}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
       <div class="add-list" ref={listRef}>
         {!q.trim() && (
           <div class="add-intro">
@@ -177,6 +249,9 @@ export function AddDialog({ initialQuery }: { initialQuery?: string }) {
                 </button>
               ))}
             </div>
+            <p class="add-tip">
+              Tip: add a type at the end, like <b>solo leveling manhwa</b> or <b>frieren anime</b>, to jump straight to it.
+            </p>
           </div>
         )}
         {loading && !results.length && q.trim() && (
@@ -192,42 +267,54 @@ export function AddDialog({ initialQuery }: { initialQuery?: string }) {
             ))}
           </div>
         )}
+        {!loading && tab !== "all" && results.length > 0 && !filtered.length && (
+          <p class="add-none">
+            No {tabInfo?.label.toLowerCase() ?? "matches"} for “{parsed.query}”.{" "}
+            <button class="link-btn" onClick={() => pickTab("all")}>
+              Show all {results.length} results
+            </button>
+          </p>
+        )}
         {rows.map((r, i) => {
           const isIn = inList(r);
           const on = picked.has(r.id);
+          const isCustom = r === custom;
           return (
             <button
               key={r.src}
-              class={cx("res", on && "is-on", isIn && "is-in", i === cursor && "is-cursor", r === custom && "res--custom")}
+              class={cx("res", on && "is-on", isIn && "is-in", i === cursor && "is-cursor", isCustom && "res--custom")}
               style={{ "--i": Math.min(i, 12) }}
               onClick={() => toggle(r)}
-              onMouseMove={() => i !== cursor && setCursor(i)}
+              onMouseMove={() => {
+                touched.current = true;
+                if (i !== cursor) setCursor(i);
+              }}
               disabled={isIn}
             >
-              <span class={cx("res-check", on && "is-on")}>{on ? <Check size={14} strokeWidth={3} /> : r === custom ? <Plus size={14} /> : null}</span>
-              {r === custom ? (
+              <span class={cx("res-check", on && "is-on")}>{on ? <Check size={14} strokeWidth={3} /> : isCustom ? <Plus size={14} /> : null}</span>
+              {isCustom ? (
                 <div class="res-thumb res-thumb--custom">
                   <Plus size={18} />
                 </div>
               ) : (
-                <Poster src={r.poster} title={r.title} kind={r.kind} class="res-thumb" />
+                <Poster src={r.poster} title={r.title} kind={catOf(r)} class="res-thumb" />
               )}
               <div class="res-text">
                 <div class="res-title">
-                  {r === custom ? <>Add “{r.title}” as your own entry</> : r.title}
-                  {r.year && r !== custom && <span class="res-year">{r.year}</span>}
+                  {isCustom ? <>Add “{r.title}” as your own entry</> : r.title}
+                  {r.year && !isCustom && <span class="res-year">{r.year}</span>}
                 </div>
                 <div class="res-sub">
-                  {r !== custom && <KindIcon kind={r.kind} size={12} />}
-                  <span>{r === custom ? "Add it as typed" : r.sub || r.source}</span>
+                  <KindIcon kind={catOf(r)} size={12} />
+                  <span>{isCustom ? `${CAT_LABEL[catOf(r)]} · add it as typed` : detailLine(r)}</span>
                 </div>
               </div>
-              {isIn ? <span class="pill">In list</span> : r !== custom && <span class="res-src">{r.source}</span>}
+              {isIn ? <span class="pill">In list</span> : !isCustom && <span class="res-src">{r.source}</span>}
             </button>
           );
         })}
         {!loading && searched && !results.length && (
-          <p class="add-none">{failed.length ? "Couldn't reach the search sources. Check your internet, or add it as your own entry." : `No matches for “${searched}”.`}</p>
+          <p class="add-none">{failed.length ? "Couldn't reach the search sources. Check your internet, or add it as your own entry." : `No matches for “${parsed.query}”.`}</p>
         )}
         {!loading && failed.length > 0 && results.length > 0 && <p class="add-warn">{failed.join(" and ")} didn't answer, so some results may be missing.</p>}
       </div>

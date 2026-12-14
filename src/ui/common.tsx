@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { ComponentChildren, RefObject } from "preact";
-import { BookOpen, Film, Gamepad2, Shapes, Tv, Video, Sparkles, X } from "lucide-preact";
-import { colorOf, fmtRating, ratingColor, type Kind } from "../core/model";
+import { BookImage, BookOpen, BookText, Film, Gamepad2, Shapes, Tv, Video, Sparkles, X } from "lucide-preact";
+import { colorOf, fmtRating, ratingColor, type Cat } from "../core/model";
 import { closeModal } from "../core/store";
 import { sfx } from "../core/sfx";
 
@@ -29,14 +29,30 @@ export function Avatar(props: { name: string; color?: number; size?: number; onl
   );
 }
 
-const KIND_ICON: Record<Kind, typeof Film> = { movie: Film, show: Tv, anime: Sparkles, video: Video, book: BookOpen, game: Gamepad2, other: Shapes };
+const KIND_ICON: Record<Cat, typeof Film> = {
+  movie: Film,
+  show: Tv,
+  anime: Sparkles,
+  video: Video,
+  book: BookOpen,
+  game: Gamepad2,
+  other: Shapes,
+  manga: BookImage,
+  manhwa: BookImage,
+  manhua: BookImage,
+  comic: BookImage,
+  novel: BookText,
+  lnovel: BookText,
+  wnovel: BookText,
+};
 
-export function KindIcon({ kind, size = 14 }: { kind: Kind; size?: number }) {
+/** Icon for a type. Pass catOf(item) so manga, novels etc. get their own icon. */
+export function KindIcon({ kind, size = 14 }: { kind: Cat; size?: number }) {
   const I = KIND_ICON[kind] ?? Shapes;
   return <I size={size} strokeWidth={2} />;
 }
 
-export function Poster(props: { src?: string; title: string; kind: Kind; class?: string }) {
+export function Poster(props: { src?: string; title: string; kind: Cat; class?: string }) {
   const [state, setState] = useState<"loading" | "ok" | "error">(props.src ? "loading" : "error");
   const shownSrc = useRef(props.src);
   // Only reset when the picture really changes (a cached image can finish loading before effects run).

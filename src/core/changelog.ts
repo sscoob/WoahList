@@ -1,6 +1,16 @@
 // Newest first. The first note of the current version shows in the "Updated" toast.
 export const CHANGELOG: { version: string; date: string; notes: string[] }[] = [
   {
+    version: "0.4.0",
+    date: "2026-12-14",
+    notes: [
+      "Manga, manhwa, manhua, light novels, web novels and books: search them all and add them to your lists",
+      "Way more movies and shows: search now covers the whole IMDb catalog",
+      "Tidier search: no more duplicates, famous titles first, and type tabs (Movies, Anime, Manhwa, Novels…)",
+      "Type a type after the title, like “solo leveling manhwa”, to jump straight to it",
+    ],
+  },
+  {
     version: "0.3.0",
     date: "2026-12-13",
     notes: [

@@ -19,6 +19,8 @@ const PRESETS = [
   { name: "Disney+", url: "https://www.disneyplus.com" },
   { name: "Crunchyroll", url: "https://www.crunchyroll.com" },
   { name: "Max", url: "https://www.max.com" },
+  { name: "Webtoon", url: "https://www.webtoons.com" },
+  { name: "MangaDex", url: "https://mangadex.org" },
 ];
 
 export function Sites({ tag, view }: { tag: string; view: RoomView }) {

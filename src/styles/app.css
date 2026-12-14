@@ -2538,6 +2538,38 @@ input::placeholder {
   overflow-y: auto;
   padding: 8px;
 }
+.add-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex: none;
+  animation: fade-in 0.2s;
+}
+.add-tabs::-webkit-scrollbar {
+  display: none;
+}
+.add-tabs .chip {
+  flex: none;
+  white-space: nowrap;
+}
+.add-count {
+  font-size: 11px;
+  font-weight: 700;
+  opacity: 0.6;
+  font-variant-numeric: tabular-nums;
+}
+.add-tip {
+  margin: 16px 0 0 !important;
+  font-size: 13px;
+  color: var(--faint);
+}
+.add-tip b {
+  color: var(--muted);
+  font-weight: 600;
+}
 .add-intro {
   padding: 18px 12px;
   color: var(--muted);
