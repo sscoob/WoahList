@@ -27,12 +27,13 @@ export function encodeCode(secret: Uint8Array): string {
 /** Accepts a full invite link, "WL-<code>" or a bare code. Returns the secret, or null. */
 export function decodeCode(text: string): Uint8Array | null {
   let t = text.trim();
-  const m = t.match(/join\/([1-9A-HJ-NP-Za-km-z]{20,30})/);
+  const m = t.match(/join\/([1-9A-HJ-NP-Za-km-z]{18,30})/);
   if (m) t = m[1];
   t = t.replace(/^WL-/i, "").replace(/[^1-9A-HJ-NP-Za-km-z]/g, "");
-  if (t.length < 20 || t.length > 30) return null;
+  if (t.length < LEN || t.length > 30) return null;
   try {
     const bytes = unb58(t, LEN);
+    if (t.length < 20 && b58(bytes) !== t) return null;
     const secret = bytes.slice(0, 16);
     const [a, b] = check(secret);
     return bytes[16] === a && bytes[17] === b ? secret : null;

@@ -86,6 +86,7 @@ export function ModalHost() {
   const size = shown.type === "item" ? "lg" : shown.type === "add" ? "add" : "md";
 
   const onTouchStart = (e: TouchEvent) => {
+    swipeRef.current = null;
     if (window.innerWidth > 860 || e.touches.length !== 1) return;
     const target = e.target as HTMLElement | null;
     if (target?.closest(".rate-track, input, textarea, select")) return;
@@ -132,7 +133,7 @@ export function ModalHost() {
         onTouchStart={onTouchStart}
         onTouchMove={onTouchMove}
         onTouchEnd={onTouchEnd}
-        onTouchCancel={onTouchEnd}
+        onTouchCancel={() => { swipeRef.current = null; setDragY(0); }}
       >
         <div class="sheet-handle" aria-hidden="true" />
         <div class="modal-inner" key={modalKey(shown)}>
@@ -152,7 +153,7 @@ function renderModal(m: Modal) {
     case "create":
       return <CreateJoin />;
     case "join":
-      return <CreateJoin joinCode={m.code} />;
+      return <CreateJoin joinCode={m.code ?? ""} />;
     case "invite":
       return <Invite />;
     case "list-settings":
@@ -226,7 +227,7 @@ export function ColorRow({ value, onChange }: { value: number; onChange: (c: num
 }
 
 function CreateJoin({ joinCode }: { joinCode?: string }) {
-  const [tab, setTab] = useState<"create" | "join">(joinCode ? "join" : "create");
+  const [tab, setTab] = useState<"create" | "join">(joinCode !== undefined ? "join" : "create");
   const [name, setName] = useState("");
   const [icon, setIcon] = useState(ROOM_ICONS[Math.floor(Math.random() * 6)]);
   const [color, setColor] = useState(0);
@@ -630,6 +631,7 @@ function TransferDialog() {
   const [show, setShow] = useState(false);
   const [input, setInput] = useState("");
   const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
   return (
     <div class="dlg">
       <DlgHead title="Use on another device" sub="Your profile lives on this device. A transfer code copies it, with all your lists, to another one." />
@@ -662,9 +664,13 @@ function TransferDialog() {
         {err && <p class="form-err">{err}</p>}
         <button
           class="btn btn--primary btn--block"
-          disabled={!input.trim()}
+          disabled={busy || !input.trim()}
           onClick={async () => {
-            if (await importTransfer(input)) {
+            if (busy) return;
+            setBusy(true);
+            const ok = await importTransfer(input);
+            setBusy(false);
+            if (ok) {
               sfx.success();
               closeModal();
               toast("Profile moved to this device", { kind: "ok" });

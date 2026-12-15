@@ -28,6 +28,7 @@ export function RatingSlider({ value, onCommit }: { value: number | null; onComm
 
   const set = (v: number) => {
     if (v === liveRef.current) return;
+    liveRef.current = v;
     setLive(v);
     setBump((b) => b + 1);
     sfx.tick(v);
@@ -144,7 +145,7 @@ export function RatingSlider({ value, onCommit }: { value: number | null; onComm
         onPointerDown={onDown}
         onPointerMove={onMove}
         onPointerUp={onUp}
-        onPointerCancel={onUp}
+        onPointerCancel={() => { setDragging(false); setLive(value); }}
         onKeyDown={onKey}
       >
         <div class="rate-rail">

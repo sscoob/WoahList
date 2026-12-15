@@ -26,7 +26,7 @@ export const dPrefix = (tag: string) => `wl:${tag}:`;
 
 let pool: SimplePool | null = null;
 function getPool() {
-  pool ??= new SimplePool({ enablePing: true, enableReconnect: true });
+  pool ??= new SimplePool({ enablePing: true, enableReconnect: false });
   return pool;
 }
 
@@ -49,20 +49,67 @@ export function sign(sk: Uint8Array, kind: number, tags: string[][], content: st
 /** Resolves true once at least one relay stored it. Never throws. */
 export async function publish(ev: Event): Promise<boolean> {
   try {
-    await Promise.any(getPool().publish(RELAYS, ev, { maxWait: 8000 }));
+    const urls = ev.kind === KIND_DOC ? [...ready] : RELAYS;
+    if (!urls.length) return false;
+    await Promise.any(getPool().publish(urls, ev, { maxWait: 8000 }));
     return true;
   } catch {
     return false;
   }
 }
 
+const ready = new Set<string>();
 /** Live subscription for every watchlist tag at once. Stored docs arrive first, then live updates. */
 export function subscribe(tags: string[], onEvent: (ev: Event) => void, onEose?: () => void): () => void {
   if (!tags.length) return () => {};
-  const sub = getPool().subscribeMany(
-    RELAYS,
-    { kinds: [KIND_DOC, KIND_PRESENCE, KIND_SIGNAL], "#t": tags.map(tTag) },
-    { onevent: onEvent, oneose: onEose },
-  );
-  return () => sub.close();
+  const filter = { kinds: [KIND_DOC, KIND_PRESENCE, KIND_SIGNAL], "#t": tags.map(tTag) };
+  const pending = new Set(RELAYS);
+  let stopped = false;
+  const closers = RELAYS.map((url) => {
+    let sub: { close(): void } | undefined;
+    let timer: ReturnType<typeof setTimeout>;
+    const settled = () => {
+      pending.delete(url);
+      if (!pending.size && ready.size) onEose?.();
+    };
+    const retry = () => {
+      clearTimeout(timer);
+      if (stopped) return;
+      ready.delete(url);
+      settled();
+      timer = setTimeout(connect, 15_000);
+    };
+    async function connect() {
+      try {
+        const relay = await getPool().ensureRelay(url, { connectionTimeout: 8000 });
+        if (stopped) return;
+        // The library also calls oneose on timeout. Close first so only a relay reply enables writes.
+        timer = setTimeout(() => sub?.close(), 12_000);
+        let active = true;
+        sub = relay.subscribe([filter], {
+          eoseTimeout: 13_000,
+          onevent: onEvent,
+          oneose() {
+            if (stopped || !active) return;
+            clearTimeout(timer);
+            ready.add(url);
+            settled();
+          },
+          onclose() {
+            active = false;
+            retry();
+          },
+        });
+      } catch {
+        retry();
+      }
+    }
+    void connect();
+    return () => { clearTimeout(timer); sub?.close(); };
+  });
+  return () => {
+    stopped = true;
+    closers.forEach((close) => close());
+    ready.clear();
+  };
 }

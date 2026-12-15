@@ -342,6 +342,9 @@ export function GoLiveDialog() {
   const currentName = useApp((s) => (s.stream ? s.views[s.stream.tag]?.meta?.name : undefined));
   const [opts, setOpts] = useState<StreamOpts>(streamOpts);
   const [busy, setBusy] = useState(false);
+  const capture = useRef<AbortController | null>(null);
+  const modal = useApp((s) => s.modal);
+  useEffect(() => () => capture.current?.abort(), [modal, tag]);
   if (!tag) return null;
   const h = RESOLUTIONS.find((r) => r.id === opts.res)?.h || (typeof screen !== "undefined" ? Math.round(screen.height * (devicePixelRatio || 1)) : 1080);
   const mbps = targetBitrate(h, opts.fps) / 1e6;
@@ -363,8 +366,12 @@ export function GoLiveDialog() {
   }
 
   const start = async () => {
+    if (busy) return;
+    const controller = new AbortController();
+    capture.current = controller;
     setBusy(true);
-    const ok = await startStream(tag, opts);
+    const ok = await startStream(tag, opts, controller.signal);
+    if (controller.signal.aborted) return;
     setBusy(false);
     if (ok) {
       closeModal();

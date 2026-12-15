@@ -6,7 +6,8 @@ const BUILD = __BUILD__;
 const ASSETS = __ASSETS__;
 // The page is baked in at build time, so the offline page always matches this worker's files.
 const PAGE_HTML = __PAGE__;
-const CACHE = "wl-" + BUILD;
+const PREFIX = "woahlist:" + self.registration.scope + ":";
+const CACHE = PREFIX + BUILD;
 
 self.addEventListener("install", (event) => {
   // "reload" skips the browser's HTTP cache. If any file is missing or wrong (a newer deploy already replaced
@@ -30,7 +31,7 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((k) => k.startsWith("wl-") && k !== CACHE).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith(PREFIX) && k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim()),
   );
 });
@@ -39,15 +40,12 @@ self.addEventListener("fetch", (event) => {
   const req = event.request;
   if (req.method !== "GET") return;
   const url = new URL(req.url);
-  if (url.origin !== self.location.origin) return;
+  if (!url.href.startsWith(self.registration.scope)) return;
   if (url.pathname.endsWith("/version.json") || url.pathname.endsWith("/sw.js")) return;
 
   if (req.mode === "navigate") {
-    event.respondWith(
-      fetch(url.href, { cache: "no-cache", credentials: "same-origin" }).catch(
-        () => new Response(PAGE_HTML, { headers: { "Content-Type": "text/html; charset=utf-8" } }),
-      ),
-    );
+    const offline = () => new Response(PAGE_HTML, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+    event.respondWith(fetch(req, { cache: "no-cache" }).then((res) => res.status >= 500 ? offline() : res, offline));
     return;
   }
 
@@ -61,7 +59,7 @@ self.addEventListener("fetch", (event) => {
           fetch(req).then((res) => {
             if (res.ok && url.pathname.includes("/assets/") && !(res.headers.get("content-type") || "").includes("text/html")) {
               const copy = res.clone();
-              caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {});
+              event.waitUntil(caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {}));
             }
             return res;
           }),

@@ -7,7 +7,7 @@ import type { ItemBase, Meta, Regs, Status, Winner, Member } from "./model";
 import * as relay from "./relay";
 import type { Event } from "./relay";
 import { app, toast, isOnline, type Channel, type Me, type Settings, type Presence } from "./store";
-import type { Result } from "./search";
+import { sameWork, type Result } from "./search";
 import { sfx } from "./sfx";
 
 // ---------- persistence ----------
@@ -31,7 +31,9 @@ function load<T>(key: string): T | null {
 let quotaWarned = false;
 function save(key: string, value: unknown) {
   try {
-    localStorage.setItem(key, JSON.stringify(value));
+    const raw = JSON.stringify(value);
+    localStorage.setItem(key, raw);
+    return raw;
   } catch {
     if (!quotaWarned) {
       quotaWarned = true;
@@ -53,6 +55,7 @@ interface Part {
 }
 
 interface RoomData {
+  owner?: string;
   code: string;
   tag: string;
   joinedAt: number;
@@ -73,24 +76,18 @@ interface Rt {
   saveTimer?: ReturnType<typeof setTimeout>;
   flushing?: Promise<void>;
   flushAgain?: boolean;
-  openedAt: number;
+  revision: number;
+  leaving?: boolean;
+  saved?: string;
+  pending: Set<string>;
+  loaded: boolean;
 }
 
-/** Lists whose stored data finished downloading this session. */
-const loaded = new Set<string>();
-const pendingIngests = new Map<string, number>();
-const eoseWaiting = new Set<string>();
 let readSaveTimer: ReturnType<typeof setTimeout> | undefined;
 
 function scheduleSaveRead() {
   clearTimeout(readSaveTimer);
   readSaveTimer = setTimeout(() => save(LS.read, app.get().lastRead), 400);
-}
-
-function maybeMarkLoaded(tag: string) {
-  if (!eoseWaiting.has(tag) || (pendingIngests.get(tag) ?? 0) > 0) return;
-  eoseWaiting.delete(tag);
-  if (rooms.has(tag)) loaded.add(tag);
 }
 
 function disposeRoom(tag: string) {
@@ -101,9 +98,6 @@ function disposeRoom(tag: string) {
     clearTimeout(rt.recomputeTimer);
     rooms.delete(tag);
   }
-  loaded.delete(tag);
-  eoseWaiting.delete(tag);
-  pendingIngests.delete(tag);
 }
 
 const rooms = new Map<string, Rt>();
@@ -147,28 +141,90 @@ function scheduleRecompute(rt: Rt) {
 
 function scheduleSave(rt: Rt) {
   clearTimeout(rt.saveTimer);
-  rt.saveTimer = setTimeout(() => save(LS.room(rt.data.tag), rt.data), 500);
+  rt.saveTimer = setTimeout(() => persistRoom(rt), 500);
 }
 
-function saveRoomList() {
-  save(LS.rooms, app.get().order.map((tag) => rooms.get(tag)?.data.code).filter(Boolean));
+// Another tab may have saved offline edits while this tab was open.
+function mergeStored(rt: Rt, stored: RoomData | null) {
+  if (!stored || stored.tag !== rt.data.tag || !me || (stored.owner && stored.owner !== me.pub)) return false;
+  let changed = false;
+  for (const [key, part] of Object.entries(stored.parts ?? {})) {
+    const cur = rt.data.parts[key];
+    if (!part?.ev || (cur && !newerEvent(part.ev, cur))) continue;
+    rt.data.parts[key] = part;
+    if (part.pub === me.pub) delete rt.data.sent[part.d];
+    changed = true;
+  }
+  for (const [key, reg] of Object.entries(sanitizeRegs(stored.mine, me.pub, Infinity))) {
+    if (!winsRegister(reg, rt.data.mine[key])) continue;
+    rt.data.mine[key] = reg;
+    changed = true;
+  }
+  rt.data.lastCa = Math.max(rt.data.lastCa, stored.lastCa || 0);
+  if (changed) {
+    rt.revision++;
+    if (hasUnpublishedLocal(rt, me.pub)) {
+      rt.data.dirty = true;
+      scheduleFlush(rt);
+    }
+    publishView(rt.data.tag);
+  }
+  return changed;
+}
+
+function persistRoom(rt: Rt) {
+  if (rooms.get(rt.data.tag) !== rt) return;
+  const key = LS.room(rt.data.tag);
+  try {
+    const profile = load<Me>(LS.me);
+    if (profile && profile.sk !== me?.sk) return;
+    const raw = localStorage.getItem(key);
+    if (raw && raw !== rt.saved) mergeStored(rt, JSON.parse(raw));
+  } catch { /* Continue with the in-memory copy when storage is unavailable. */ }
+  rt.saved = save(key, rt.data);
+}
+
+function saveRoomList(change: { add?: string; remove?: string } = {}) {
+  const prior = storedCodes();
+  const local = app.get().order.map((tag) => rooms.get(tag)?.data.code).filter((code): code is string => !!code);
+  const keep = new Set(prior);
+  if (change.add) keep.add(change.add);
+  if (change.remove) keep.delete(change.remove);
+  const codes = [...new Set([...local, ...prior].filter((code) => keep.has(code)))];
+  save(LS.rooms, codes);
+  if (codes.length !== local.length || codes.some((code, i) => local[i] !== code)) void syncRoomsFromStorage();
 }
 
 async function openRoom(code: string, data?: RoomData | null): Promise<Rt | null> {
+  const owner = me?.pub;
   const secret = decodeCode(code);
   if (!secret) return null;
   const { tag, key } = await roomKeys(secret);
   const existing = rooms.get(tag);
   if (existing) return existing;
-  const d: RoomData = data && data.tag === tag
+  const d: RoomData = data && data.tag === tag && (!data.owner || data.owner === me?.pub)
     ? data
     : { code, tag, joinedAt: Date.now(), parts: {}, mine: {}, sent: {}, lastCa: 0, dirty: false, lastRebroadcast: 0 };
   // Older saves may miss fields.
   d.parts ??= {};
+  d.owner = me?.pub;
   d.mine ??= {};
   d.sent ??= {};
-  const rt: Rt = { data: d, key: await importKey(key), view: deriveView(new Map()), openedAt: Date.now() };
+  d.lastCa ??= 0;
+  const roomKey = await importKey(key);
+  if (me?.pub !== owner) return null;
+  const concurrent = rooms.get(tag);
+  if (concurrent) return concurrent;
+  if (data === d && me) {
+    d.mine = sanitizeRegs(d.mine, me.pub, Infinity);
+    for (const [k, part] of Object.entries(d.parts)) {
+      if (!part?.ev || typeof part.pub !== "string" || !part.regs) delete d.parts[k];
+      else part.regs = sanitizeRegs(part.regs, part.pub);
+    }
+  }
+  const rt: Rt = { data: d, key: roomKey, view: deriveView(new Map()), revision: 0, pending: new Set(), loaded: false };
   computeView(rt);
+  if (me && hasUnpublishedLocal(rt, me.pub)) d.dirty = true;
   rooms.set(tag, rt);
   return rt;
 }
@@ -179,19 +235,20 @@ function nextT(rt: Rt) {
   return lastT;
 }
 
-function writeRaw(rt: Rt, key: string, v: unknown) {
-  const clean = cleanValue(key, v);
-  if (clean === undefined) throw new Error("Invalid value for " + key);
-  rt.data.mine[key] = { v: clean, t: nextT(rt) };
-}
-
 /** Writes registers, refreshes the view right away, then publishes shortly after. */
 function write(tag: string, entries: [string, unknown][]) {
   const rt = rooms.get(tag);
   if (!rt || !me) return;
-  for (const [k, v] of entries) writeRaw(rt, k, v);
+  const regs = entries.map(([key, v]) => {
+    const value = cleanValue(key, v);
+    if (value === undefined) throw new Error("Invalid value for " + key);
+    return { key, value };
+  });
+  for (const { key, value } of regs) rt.data.mine[key] = { v: value, t: nextT(rt) };
+  rt.revision++;
+  rt.data.dirty = true;
   publishView(tag);
-  scheduleSave(rt);
+  persistRoom(rt);
   scheduleFlush(rt);
 }
 
@@ -228,15 +285,15 @@ async function flush(rt: Rt): Promise<void> {
 }
 
 async function doFlush(rt: Rt) {
-  if (!me || !sk || !rooms.has(rt.data.tag)) return;
+  if (!me || !sk || rooms.get(rt.data.tag) !== rt) return;
   const { tag } = rt.data;
   // Never publish before this list's stored data arrived: with the same profile on two devices, an early
-  // publish would replace the other device's (bigger) copy on the relays. Give up waiting after 30 s.
-  if (!loaded.has(tag) && Date.now() - rt.openedAt < 30_000) {
+  // publish would replace the other device's (bigger) copy on the relays.
+  if (!rt.loaded || rt.pending.size) {
     rt.data.dirty = true;
-    scheduleFlush(rt, 1000);
     return;
   }
+  const revision = rt.revision;
   const keys = Object.keys(rt.data.mine).sort();
   let n = 1;
   let sealed: { d: string; json: string; content: string }[] = [];
@@ -253,38 +310,52 @@ async function doFlush(rt: Rt) {
   }
   let allOk = true;
   for (const s of sealed) {
+    if (rooms.get(tag) !== rt) return;
+    if (rt.revision !== revision || rt.pending.size || !rt.loaded) {
+      scheduleFlush(rt, 500);
+      return;
+    }
     const h = hash36(s.json) + ":" + s.json.length;
     if (rt.data.sent[s.d] === h) continue;
     const createdAt = Math.max(Math.floor(Date.now() / 1000), rt.data.lastCa + 1);
     rt.data.lastCa = createdAt;
     const ev = relay.sign(sk, relay.KIND_DOC, [["d", s.d], ["t", relay.tTag(tag)]], s.content, createdAt);
     const ok = await relay.publish(ev);
-    if (!rooms.has(tag)) return;
-    if (ok) {
+    if (rooms.get(tag) !== rt) return;
+    const current = rt.data.parts[me.pub + "|" + s.d];
+    if (ok && (!current || newerEvent(ev, current) || current.ev.id === ev.id)) {
       rt.data.sent[s.d] = h;
       rt.data.parts[me.pub + "|" + s.d] = { pub: me.pub, d: s.d, ca: createdAt, regs: JSON.parse(s.json) as Regs, ev };
     } else allOk = false;
   }
-  rt.data.dirty = !allOk;
+  rt.data.dirty = !allOk || revision !== rt.revision;
   scheduleSave(rt);
-  if (!allOk) scheduleFlush(rt, 15_000);
+  if (rt.data.dirty) scheduleFlush(rt, allOk ? 500 : 15_000);
 }
 
 // ---------- receiving ----------
 const D_RE = /^wl:[0-9a-f]{24}:\d{1,2}:\d{1,2}$/;
 
+function newerEvent(ev: Event, current: Part) {
+  return ev.created_at > current.ca || (ev.created_at === current.ca && ev.id < current.ev.id);
+}
+
+function winsRegister(a: Regs[string], b?: Regs[string]) {
+  return !b || a.t > b.t || (a.t === b.t && JSON.stringify(a.v) > JSON.stringify(b.v));
+}
+
 function hasUnpublishedLocal(rt: Rt, pub: string): boolean {
-  const remoteMax = new Map<string, number>();
+  const remoteMax = new Map<string, Regs[string]>();
   for (const p of Object.values(rt.data.parts)) {
     if (p.pub !== pub) continue;
     for (const [k, r] of Object.entries(p.regs)) {
       const cur = remoteMax.get(k);
-      if (cur === undefined || r.t > cur) remoteMax.set(k, r.t);
+      if (winsRegister(r, cur)) remoteMax.set(k, r);
     }
   }
   for (const [k, r] of Object.entries(rt.data.mine)) {
     const rem = remoteMax.get(k);
-    if (rem === undefined || r.t > rem) return true;
+    if (winsRegister(r, rem)) return true;
   }
   return false;
 }
@@ -303,10 +374,10 @@ async function ingest(ev: Event) {
   const pk = ev.pubkey + "|" + d;
   const isNewer = () => {
     const cur = rt.data.parts[pk];
-    return !cur || ev.created_at > cur.ca;
+    return !cur || newerEvent(ev, cur);
   };
-  if (!isNewer()) return;
-  pendingIngests.set(tag, (pendingIngests.get(tag) ?? 0) + 1);
+  if (!isNewer() || rt.pending.has(ev.id)) return;
+  rt.pending.add(ev.id);
   try {
     let payload: { regs?: unknown };
     try {
@@ -314,35 +385,33 @@ async function ingest(ev: Event) {
     } catch {
       return;
     }
-    if (!isNewer() || !rooms.has(tag)) return;
+    if (!isNewer() || rooms.get(tag) !== rt || !payload?.regs || typeof payload.regs !== "object" || Array.isArray(payload.regs)) return;
     const regs = sanitizeRegs(payload?.regs, ev.pubkey);
+    for (const r of Object.values(regs)) lastT = Math.max(lastT, r.t);
     rt.data.parts[pk] = { pub: ev.pubkey, d, ca: ev.created_at, regs, ev };
     if (me && ev.pubkey === me.pub) {
       // Same identity on another tab/device: adopt its newer writes, keep timestamps increasing.
       rt.data.lastCa = Math.max(rt.data.lastCa, ev.created_at);
+      const json = JSON.stringify(regs);
+      rt.data.sent[d] = hash36(json) + ":" + json.length;
       let adopted = false;
       for (const [k, r] of Object.entries(regs)) {
         const mine = rt.data.mine[k];
-        if (!mine || r.t > mine.t) {
+        if (winsRegister(r, mine)) {
           rt.data.mine[k] = r;
           adopted = true;
         }
       }
+      if (adopted) rt.revision++;
       if (hasUnpublishedLocal(rt, me.pub) || rt.data.dirty) {
-        if (adopted) rt.data.sent = {};
+        rt.data.dirty = true;
         scheduleFlush(rt, 1500);
-      } else if (adopted) {
-        const json = JSON.stringify(regs);
-        rt.data.sent[d] = hash36(json) + ":" + json.length;
       }
     }
     scheduleRecompute(rt);
   } finally {
-    const left = Math.max(0, (pendingIngests.get(tag) ?? 1) - 1);
-    if (left === 0) {
-      pendingIngests.delete(tag);
-      maybeMarkLoaded(tag);
-    } else pendingIngests.set(tag, left);
+    rt.pending.delete(ev.id);
+    if (!rt.pending.size && rt.loaded && rt.data.dirty && rooms.get(tag) === rt) scheduleFlush(rt, 500);
   }
 }
 
@@ -362,6 +431,7 @@ async function ingestPresence(rt: Rt, ev: Event) {
     return;
   }
   const tag = rt.data.tag;
+  if (!p || typeof p !== "object" || rooms.get(tag) !== rt) return;
   const prev = app.get().presence[tag]?.[ev.pubkey];
   const ts = typeof p.ts === "number" && Number.isFinite(p.ts) && p.ts > 0 ? p.ts : undefined;
   // Presence events can arrive late, twice (several relays), or within the same second: never let an older one win.
@@ -420,7 +490,7 @@ async function ingestSignal(rt: Rt, ev: Event) {
   } catch {
     return;
   }
-  if (msg && typeof msg === "object" && !Array.isArray(msg)) signalHandler?.(rt.data.tag, ev.pubkey, msg as Record<string, unknown>);
+  if (rooms.get(rt.data.tag) === rt && msg && typeof msg === "object" && !Array.isArray(msg)) signalHandler?.(rt.data.tag, ev.pubkey, msg as Record<string, unknown>);
 }
 
 /** Sends a sealed handshake message to everyone in the list (only the addressed session acts on it). */
@@ -428,6 +498,7 @@ export async function sendSignal(tag: string, msg: Record<string, unknown>): Pro
   const rt = rooms.get(tag);
   if (!rt || !sk) return false;
   const content = await sealJson(rt.key, msg, "s:" + tag);
+  if (rooms.get(tag) !== rt) return false;
   return relay.publish(relay.sign(sk, relay.KIND_SIGNAL, [["t", relay.tTag(tag)]], content, Math.floor(Date.now() / 1000)));
 }
 
@@ -438,16 +509,18 @@ let syncedTimer: ReturnType<typeof setTimeout> | undefined;
 
 function resubscribe() {
   unsub?.();
+  for (const rt of rooms.values()) rt.loaded = false;
   clearTimeout(syncedTimer);
   const tags = [...rooms.keys()];
   unsub = relay.subscribe(
     tags,
-    (ev) => void ingest(ev),
+    ingest,
     () => {
       const liveTags = tags.filter((t) => rooms.has(t));
       for (const t of liveTags) {
-        eoseWaiting.add(t);
-        maybeMarkLoaded(t);
+        const rt = rooms.get(t)!;
+        rt.loaded = true;
+        if (rt.data.dirty) scheduleFlush(rt, 500);
       }
       if (liveTags.length) app.set((s) => ({ synced: { ...s.synced, ...Object.fromEntries(liveTags.map((t) => [t, true])) } }));
       clearTimeout(rebroadcastTimer);
@@ -466,12 +539,17 @@ async function rebroadcast() {
   const now = Date.now();
   for (const rt of rooms.values()) {
     if (now - rt.data.lastRebroadcast < 6 * 3600_000) continue;
+    const previous = rt.data.lastRebroadcast;
     rt.data.lastRebroadcast = now;
-    scheduleSave(rt);
+    let ok = true;
     for (const p of Object.values(rt.data.parts)) {
-      await relay.publish(p.ev);
+      if (rooms.get(rt.data.tag) !== rt) break;
+      if (!await relay.publish(p.ev)) { ok = false; break; }
       await new Promise((r) => setTimeout(r, 120));
     }
+    if (rooms.get(rt.data.tag) !== rt) continue;
+    if (!ok) rt.data.lastRebroadcast = previous;
+    scheduleSave(rt);
   }
 }
 
@@ -482,12 +560,13 @@ async function sendPresence(off = false) {
   const st = app.get();
   const ts = (lastPresTs = Math.max(Date.now(), lastPresTs + 1));
   const w = st.watching && st.watching.until > Date.now() ? st.watching.title : undefined;
-  for (const rt of rooms.values()) {
+  for (const rt of [...rooms.values()]) {
     const tag = rt.data.tag;
     const s = st.stream?.tag === tag ? st.stream : null;
     const live = s ? { sid: s.sid, res: s.label, fps: s.opts.fps, since: s.since, a: s.hasAudio } : undefined;
     const v = st.viewing?.tag === tag && st.viewing.phase !== "ended" && st.viewing.phase !== "failed" ? st.viewing.sid : undefined;
     const content = await sealJson(rt.key, off ? { off: true, ts } : { w, live, v, ts }, "p:" + tag);
+    if (rooms.get(tag) !== rt) continue;
     void relay.publish(relay.sign(sk, relay.KIND_PRESENCE, [["t", relay.tTag(rt.data.tag)]], content, Math.floor(Date.now() / 1000)));
   }
 }
@@ -510,11 +589,15 @@ export async function boot() {
 
   const storedMe = load<Me>(LS.me);
   if (storedMe && /^[0-9a-f]{64}$/.test(storedMe.sk)) {
-    me = storedMe;
-    sk = unhex(storedMe.sk);
-    me.pub = getPublicKey(sk);
+    try {
+      const key = unhex(storedMe.sk);
+      me = { ...storedMe, pub: getPublicKey(key), name: typeof storedMe.name === "string" && storedMe.name.trim() ? storedMe.name : "Friend" };
+      sk = key;
+    } catch {
+      toast("This device couldn't open your profile. Paste your transfer code to recover it.", { kind: "error" });
+    }
   }
-  const codes = load<string[]>(LS.rooms) ?? [];
+  const codes = me ? storedCodes() : [];
   const order: string[] = [];
   for (const code of codes) {
     try {
@@ -531,7 +614,8 @@ export async function boot() {
   for (const tag of order) views[tag] = rooms.get(tag)!.view;
 
   const pendingJoin = readJoinFromHash();
-  app.set({ me, order, views, boot: me ? "ready" : "onboard", pendingJoin });
+  app.set({ me, order, views, boot: me ? "ready" : "onboard", pendingJoin: me ? null : pendingJoin,
+    modal: me && pendingJoin ? { type: "join", code: pendingJoin } : null });
   routeFromHash();
   if (!app.get().active && order.length) go(order[0], "next");
 
@@ -567,8 +651,19 @@ export async function boot() {
   window.addEventListener("offline", () => app.set({ online: false }));
   window.addEventListener("hashchange", onHashChange);
   window.addEventListener("storage", (e) => {
-    if (e.key === LS.rooms) void syncRoomsFromStorage();
-    else if (e.key === LS.settings) {
+    if (e.key === LS.me) {
+      const profile = load<Me>(LS.me);
+      if (profile?.sk !== me?.sk) location.reload();
+      else if (profile) app.set({ me: me = profile });
+    } else if (e.key === LS.rooms) void syncRoomsFromStorage();
+    else if (e.key?.startsWith("wl:room:") && e.newValue) {
+      const rt = rooms.get(e.key.slice(8));
+      if (rt) {
+        try {
+          if (mergeStored(rt, JSON.parse(e.newValue))) scheduleSave(rt);
+        } catch { /* Ignore a broken storage entry. */ }
+      }
+    } else if (e.key === LS.settings) {
       const settings = load<Partial<Settings>>(LS.settings);
       if (settings) app.set((s) => ({ settings: { ...s.settings, ...settings } }));
     } else if (e.key === LS.read) {
@@ -578,8 +673,28 @@ export async function boot() {
   });
 }
 
+function storedCodes(): string[] {
+  const codes = load<unknown>(LS.rooms);
+  return Array.isArray(codes) ? codes.filter((c): c is string => typeof c === "string") : [];
+}
+
+let syncingRooms = false;
+let syncAgain = false;
 async function syncRoomsFromStorage() {
-  const codes = load<string[]>(LS.rooms) ?? [];
+  if (syncingRooms) { syncAgain = true; return; }
+  syncingRooms = true;
+  try {
+    do {
+      syncAgain = false;
+      await refreshRoomList();
+    } while (syncAgain);
+  } finally {
+    syncingRooms = false;
+  }
+}
+
+async function refreshRoomList() {
+  const codes = storedCodes();
   const order: string[] = [];
   for (const code of codes) {
     const secret = decodeCode(code);
@@ -588,11 +703,16 @@ async function syncRoomsFromStorage() {
     const rt = rooms.get(tag) ?? (await openRoom(code, load<RoomData>(LS.room(tag))));
     if (rt && !order.includes(tag)) order.push(tag);
   }
+  if (JSON.stringify(storedCodes()) !== JSON.stringify(codes)) {
+    syncAgain = true;
+    return;
+  }
   for (const tag of [...rooms.keys()]) if (!order.includes(tag)) disposeRoom(tag);
   const views: Record<string, RoomView> = {};
   for (const tag of order) views[tag] = rooms.get(tag)!.view;
   const active = app.get().active;
   app.set({ order, views, active: active && order.includes(active) ? active : order[0] ?? null });
+  if (active !== app.get().active) go(app.get().active);
   resubscribe();
 }
 
@@ -647,7 +767,8 @@ export async function importTransfer(text: string): Promise<boolean> {
       }
       app.set({ order: [], views: {}, synced: {}, presence: {}, lastRead: {}, active: null });
       save(LS.read, {});
-      saveRoomList();
+      save(LS.rooms, []);
+      resubscribe();
     }
     sk = nextSk;
     me = { sk: o.sk, pub: nextPub, name: o.name, color: o.color };
@@ -668,14 +789,13 @@ export async function createRoom(name: string, icon: string, color: number): Pro
   const rt = await openRoom(code);
   if (!rt || !me) return null;
   const tag = rt.data.tag;
-  loaded.add(tag);
   app.set((s) => ({
     order: [...s.order, tag],
     views: { ...s.views, [tag]: rt.view },
     synced: { ...s.synced, [tag]: true },
     lastRead: { ...s.lastRead, [tag]: Date.now() },
   }));
-  saveRoomList();
+  saveRoomList({ add: code });
   write(tag, [["meta", { name: name.trim() || "Watchlist", icon, color } satisfies Meta]]);
   writeMember(tag);
   resubscribe();
@@ -696,12 +816,16 @@ export async function joinRoom(input: string, quiet = false): Promise<JoinResult
   }
   const rt = await openRoom(code);
   if (!rt) return { ok: false, error: "Couldn't open that watchlist." };
+  if (app.get().order.includes(tag)) {
+    if (!quiet) go(tag, "next");
+    return { ok: true, tag, already: true };
+  }
   app.set((s) => ({
     order: [...s.order, tag],
     views: { ...s.views, [tag]: rt.view },
     lastRead: { ...s.lastRead, [tag]: Date.now() },
   }));
-  saveRoomList();
+  saveRoomList({ add: code });
   writeMember(tag);
   resubscribe();
   if (!quiet) go(tag, "next");
@@ -710,9 +834,21 @@ export async function joinRoom(input: string, quiet = false): Promise<JoinResult
 
 export async function leaveRoom(tag: string) {
   const rt = rooms.get(tag);
-  if (!rt) return;
+  if (!rt || rt.leaving) return;
+  rt.leaving = true;
+  if (rt.flushing) await rt.flushing;
+  if (rooms.get(tag) !== rt) return;
+  const hadUnsyncedChanges = hasUnpublishedLocal(rt, myPub());
   writeMember(tag, true);
+  const leaveRevision = rt.revision;
   await flush(rt).catch(() => {});
+  if (rooms.get(tag) !== rt) return;
+  if (rt.data.dirty && (hadUnsyncedChanges || rt.revision !== leaveRevision)) {
+    rt.leaving = false;
+    writeMember(tag);
+    toast("Your changes are still on this device. Try leaving again after they sync.", { kind: "error" });
+    return;
+  }
   disposeRoom(tag);
   try {
     localStorage.removeItem(LS.room(tag));
@@ -732,7 +868,7 @@ export async function leaveRoom(tag: string) {
     return { order, views, synced, presence, lastRead, active: s.active === tag ? order[0] ?? null : s.active, modal: null };
   });
   save(LS.read, app.get().lastRead);
-  saveRoomList();
+  saveRoomList({ remove: rt.data.code });
   resubscribe();
   const a = app.get().active;
   setHash(a ? `/l/${a}/${app.get().channel}` : "/");
@@ -761,9 +897,8 @@ export function addResults(tag: string, results: Result[], st: Status): number {
   if (!rt || !me) return 0;
   const now = Date.now();
   const entries: [string, unknown][] = [];
-  let added = 0;
-  results.forEach((r, i) => {
-    if (rt.view.byId.has(r.id)) return;
+  const accepted = freshResults(rt.view, results);
+  accepted.forEach((r, i) => {
     const base: ItemBase = { title: r.title, kind: r.kind, by: me!.pub, at: now + i };
     if (r.kind === "book" && r.fmt) base.fmt = r.fmt;
     if (r.year) base.year = r.year;
@@ -773,10 +908,18 @@ export function addResults(tag: string, results: Result[], st: Status): number {
     base.src = r.src;
     entries.push(["i:" + r.id, base], ["s:" + r.id, { st, at: now + i, q: now + i }]);
     if (rt.data.mine["d:" + r.id] || Object.values(rt.data.parts).some((p) => p.regs["d:" + r.id])) entries.push(["d:" + r.id, false]);
-    added++;
   });
   if (entries.length) write(tag, entries);
-  return added;
+  return accepted.length;
+}
+
+export function freshResults(view: RoomView, results: Result[]) {
+  const accepted: Result[] = [];
+  for (const r of results) {
+    if (!view.byId.has(r.id) && !view.items.some((i) => sameWork(i, r)) &&
+        !accepted.some((p) => p.id === r.id || sameWork(p, r))) accepted.push(r);
+  }
+  return accepted;
 }
 
 export function addCustom(tag: string, title: string, kind: ItemBase["kind"], url: string | undefined, st: Status) {
@@ -910,7 +1053,7 @@ function setHash(path: string) {
 }
 
 function readJoinFromHash(): string | null {
-  const m = location.hash.match(/^#\/join\/([1-9A-HJ-NP-Za-km-z]{20,30})/);
+  const m = location.hash.match(/^#\/join\/([1-9A-HJ-NP-Za-km-z]{18,30})/);
   if (m) {
     setHash("/");
     return m[1];

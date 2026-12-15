@@ -321,7 +321,7 @@ function TakeInput({ initial, onSave }: { initial: string; onSave: (t: string) =
         value={text}
         maxLength={280}
         placeholder="Your hot take (optional)"
-        onInput={(e) => setText((e.target as HTMLInputElement).value)}
+        onInput={(e) => { textRef.current = (e.target as HTMLInputElement).value; setText(textRef.current); }}
         onBlur={flush}
         onKeyDown={(e) => {
           if (e.key === "Enter") (e.target as HTMLInputElement).blur();

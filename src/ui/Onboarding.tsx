@@ -15,6 +15,7 @@ export function Onboarding() {
   const [mode, setMode] = useState<"name" | "transfer">("name");
   const [code, setCode] = useState("");
   const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
 
   const go = (e: Event) => {
     e.preventDefault();
@@ -73,7 +74,11 @@ export function Onboarding() {
             class="onboard-form"
             onSubmit={async (e) => {
               e.preventDefault();
-              if (await importTransfer(code)) {
+              if (busy) return;
+              setBusy(true);
+              const ok = await importTransfer(code);
+              setBusy(false);
+              if (ok) {
                 sfx.success();
                 void finishOnboarding();
               } else {
@@ -95,7 +100,9 @@ export function Onboarding() {
               />
             </label>
             {err && <p class="form-err">{err}</p>}
-            <button class="btn btn--primary btn--block btn--lg">Continue</button>
+            <button class="btn btn--primary btn--block btn--lg" disabled={busy || !code.trim()}>
+              Continue
+            </button>
             <button type="button" class="link-btn onboard-alt" onClick={() => setMode("name")}>
               Back
             </button>

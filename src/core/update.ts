@@ -32,11 +32,20 @@ async function check() {
     if (!v.build || v.build === BUILD) return;
     // Fresh launch: just swap before anyone gets into anything. Never interrupt a live stream.
     const s = app.get();
-    if (s.stream || s.viewing) {
+    if (s.stream || s.viewing || s.modal || s.boot !== "ready") {
       app.set({ update: v.version ?? "new" });
       return;
     }
-    if (Date.now() - bootAt < 8000 && !s.modal) return reloadNow();
+    if (Date.now() - bootAt < 8000) {
+      // A CDN can serve the old page alongside a new version.json for several launches.
+      const attempt = BUILD + "/" + v.build;
+      try {
+        if (sessionStorage.getItem("wl:update-attempt") !== attempt) {
+          sessionStorage.setItem("wl:update-attempt", attempt);
+          return reloadNow();
+        }
+      } catch { /* Show the update button when storage is unavailable. */ }
+    }
     if (document.visibilityState === "hidden") return reloadNow();
     app.set({ update: v.version ?? "new" });
   } catch {
@@ -53,7 +62,7 @@ export function startUpdates() {
   setInterval(check, 5 * 60_000);
   document.addEventListener("visibilitychange", () => {
     const s = app.get();
-    if (document.visibilityState === "hidden" && s.update && !s.stream && !s.viewing) reloadNow();
+    if (document.visibilityState === "hidden" && s.update && s.boot === "ready" && !s.modal && !s.stream && !s.viewing) reloadNow();
     else if (document.visibilityState === "visible") void check();
   });
 

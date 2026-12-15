@@ -25,17 +25,21 @@ export const canWatch = () => typeof RTCPeerConnection !== "undefined";
 const rid = () => hex(randomBytes(8));
 
 /** The shared surface's real size, before any downscaling. */
-let native: { w: number; h: number } | null = null;
+const nativeSizes = new WeakMap<MediaStreamTrack, { w: number; h: number }>();
 
 /** Sizes the capture to the chosen preset while keeping the shared screen/window's own shape. */
 async function fitCapture(video: MediaStreamTrack, o: StreamOpts): Promise<string> {
+  let native = nativeSizes.get(video);
   if (!native || o.res === "src") {
     // Browsers start screen captures pre-shrunk (often 1280x720): ask for the real size first.
     await video.applyConstraints({ frameRate: { ideal: o.fps, max: o.fps }, resizeMode: "none" } as MediaTrackConstraints).catch(() => {});
     // Right after the picker the size can be unknown until the first frame arrives.
     for (let i = 0; i < 40 && !video.getSettings().height; i++) await new Promise((r) => setTimeout(r, 50));
     const set = video.getSettings();
-    if (set.width && set.height) native = { w: set.width, h: set.height };
+    if (set.width && set.height) {
+      native = { w: set.width, h: set.height };
+      nativeSizes.set(video, native);
+    }
   }
   const cap = RESOLUTIONS.find((r) => r.id === o.res)?.h ?? 0;
   const c: MediaTrackConstraints & { resizeMode?: string } = { frameRate: { ideal: o.fps, max: o.fps } };
@@ -72,6 +76,7 @@ interface Link {
   late: RTCIceCandidateInit[];
   lateTimer?: ReturnType<typeof setTimeout>;
   queued: RTCIceCandidateInit[];
+  settingRemote?: boolean;
 }
 
 function newLink(sendIce: (c: RTCIceCandidateInit[]) => void): Link {
@@ -115,7 +120,8 @@ let pickedCodec: Promise<string | null> | null = null;
 function hardwareCodec(): Promise<string | null> {
   pickedCodec ??= (async () => {
     // Manual override for testing / odd hardware: localStorage["wl:codec"] = "video/h264" | "video/vp9" | "video/av1".
-    const forced = localStorage.getItem("wl:codec");
+    let forced: string | null = null;
+    try { forced = localStorage.getItem("wl:codec"); } catch { /* Storage is optional. */ }
     if (forced && /^video\/(h264|vp8|vp9|av1)$/.test(forced)) return forced;
     const mc = navigator.mediaCapabilities;
     if (!mc?.encodingInfo) return null;
@@ -154,6 +160,8 @@ async function preferCodec(tr: RTCRtpTransceiver) {
 // Streaming (my screen)
 // ======================================================================
 let media: MediaStream | null = null;
+let captureRequest = 0;
+let qualityChange = Promise.resolve();
 
 interface Peer extends Link {
   vid: string;
@@ -171,12 +179,14 @@ export function streamOpts(): StreamOpts {
 }
 
 /** Opens the browser's screen picker and goes live in this list. Returns false if cancelled. */
-export async function startStream(tag: string, opts: StreamOpts): Promise<boolean> {
+export async function startStream(tag: string, opts: StreamOpts, signal?: AbortSignal): Promise<boolean> {
   if (!canStream()) {
     toast("Screen sharing needs a computer browser like Chrome, Edge or Brave.", { kind: "error" });
     return false;
   }
   updateSettings({ stream: opts });
+  const request = ++captureRequest;
+  const cancelled = () => request !== captureRequest || signal?.aborted || !app.get().order.includes(tag);
   let m: MediaStream;
   try {
     m = await navigator.mediaDevices.getDisplayMedia({
@@ -197,21 +207,19 @@ export async function startStream(tag: string, opts: StreamOpts): Promise<boolea
     }
     return false;
   }
-  if (app.get().stream) stopStream(true);
-  media = m;
-  native = null;
   const video = m.getVideoTracks()[0];
   let label: string = opts.res;
-  if (video) {
+  if (video && !cancelled()) {
     video.contentHint = opts.mode === "text" ? "detail" : "motion";
     label = await fitCapture(video, opts);
   }
   // They hit the browser's "Stop sharing" or started another stream while we were still setting up.
-  if (media !== m || !video || video.readyState === "ended") {
+  if (cancelled() || !video || video.readyState === "ended") {
     m.getTracks().forEach((t) => t.stop());
-    if (media === m) media = null;
     return false;
   }
+  if (app.get().stream) stopStream(true);
+  media = m;
   for (const a of m.getAudioTracks()) a.contentHint = "music";
   // The browser's own "Stop sharing" button ends the track.
   video?.addEventListener("ended", () => {
@@ -225,6 +233,7 @@ export async function startStream(tag: string, opts: StreamOpts): Promise<boolea
 }
 
 export function stopStream(silent = false) {
+  captureRequest++;
   const st = app.get().stream;
   if (!st) return;
   for (const p of peers.values()) {
@@ -248,14 +257,21 @@ export async function changeQuality(patch: Partial<StreamOpts>) {
   updateSettings({ stream: opts });
   app.set({ stream: { ...st, opts } });
   const video = media.getVideoTracks()[0];
-  if (video) {
+  const apply = async () => {
+    if (!video || app.get().stream?.opts !== opts) return;
     video.contentHint = opts.mode === "text" ? "detail" : "motion";
     const label = await fitCapture(video, opts);
     const now = app.get().stream;
-    if (now?.sid === st.sid) app.set({ stream: { ...now, label } });
-  }
-  for (const p of peers.values()) await tune(p.pc, opts);
-  sendPresenceNow();
+    if (now?.sid !== st.sid || now.opts !== opts) return;
+    app.set({ stream: { ...now, label } });
+    for (const p of peers.values()) {
+      if (app.get().stream?.opts !== opts) return;
+      await tune(p.pc, opts);
+    }
+    sendPresenceNow();
+  };
+  qualityChange = qualityChange.then(apply, apply);
+  await qualityChange;
 }
 
 async function tune(pc: RTCPeerConnection, o: StreamOpts) {
@@ -349,7 +365,8 @@ async function onJoin(tag: string, from: string, sid: string, vid: string) {
 async function onAnswer(tag: string, from: string, sid: string, vid: string, sdp: string) {
   const st = app.get().stream;
   const p = peers.get(vid);
-  if (!st || st.tag !== tag || st.sid !== sid || !p || p.pub !== from || p.pc.signalingState !== "have-local-offer") return;
+  if (!st || st.tag !== tag || st.sid !== sid || !p || p.pub !== from || p.settingRemote || p.pc.signalingState !== "have-local-offer") return;
+  p.settingRemote = true;
   try {
     const h = media?.getVideoTracks()[0]?.getSettings().height ?? 1080;
     await p.pc.setRemoteDescription({ type: "answer", sdp: tuneAnswer(sdp, startKbpsFor(targetBitrate(h, st.opts.fps))) });
@@ -357,6 +374,8 @@ async function onAnswer(tag: string, from: string, sid: string, vid: string, sdp
   } catch (e) {
     console.warn("[woahlist] answer failed", e);
     dropPeer(p);
+  } finally {
+    p.settingRemote = false;
   }
 }
 
@@ -384,6 +403,8 @@ function stopWatchLink() {
   if (watchLink) closeLink(watchLink);
   watchLink = null;
   answerSdp = null;
+  remote?.getTracks().forEach((t) => t.stop());
+  remote = null;
 }
 
 /** Start watching a friend's stream. */
@@ -426,7 +447,7 @@ export function watch(tag: string, pub: string) {
   join();
   let tries = 0;
   joinTimer = setInterval(() => {
-    if (watchLink !== link || link.pc.remoteDescription) return clearInterval(joinTimer);
+    if (watchLink !== link) return clearInterval(joinTimer);
     if (++tries > 6) return clearInterval(joinTimer);
     join();
   }, 3000);
@@ -461,8 +482,6 @@ export function leaveWatch(silent = false) {
   if (typeof document !== "undefined" && document.pictureInPictureElement) void document.exitPictureInPicture().catch(() => {});
   if (watchLink) void sendSignal(v.tag, { k: "bye", sid: v.sid, vid: v.vid });
   stopWatchLink();
-  remote?.getTracks().forEach((t) => t.stop());
-  remote = null;
   app.set({ viewing: null });
   if (!silent) sfx.close();
   sendPresenceNow();
@@ -480,11 +499,13 @@ async function onOffer(tag: string, from: string, sid: string, vid: string, sdp:
   const v = app.get().viewing;
   const link = watchLink;
   if (!v || !link || v.tag !== tag || v.pub !== from || v.sid !== sid || v.vid !== vid) return;
+  if (link.settingRemote) return;
   if (link.pc.remoteDescription) {
     // Duplicate offer: our answer may have been lost.
     if (answerSdp) void sendSignal(tag, { k: "answer", sid, vid, sdp: answerSdp });
     return;
   }
+  link.settingRemote = true;
   try {
     await link.pc.setRemoteDescription({ type: "offer", sdp });
     flushQueued(link);
@@ -495,8 +516,11 @@ async function onOffer(tag: string, from: string, sid: string, vid: string, sdp:
     link.sdpSent = true;
     await sendSignal(tag, { k: "answer", sid, vid, sdp: answerSdp });
   } catch (e) {
+    if (watchLink !== link) return;
     console.warn("[woahlist] couldn't answer", e);
     fail("Your browser couldn't play this stream.");
+  } finally {
+    link.settingRemote = false;
   }
 }
 

@@ -28,32 +28,30 @@ const VIDEO_CODECS = new Set(["VP8", "VP9", "H264", "AV1", "H265"]);
  * - a higher starting video bitrate, so the stream starts sharp instead of ramping up from 300 kbps.
  */
 export function tuneAnswer(sdp: string, startKbps: number): string {
-  const lines = sdp.split(/\r?\n/);
-  const video = new Set<string>();
-  let opus: string | null = null;
-  for (const l of lines) {
-    const m = /^a=rtpmap:(\d+) ([\w-]+)\//.exec(l);
-    if (!m) continue;
-    const codec = m[2].toUpperCase();
-    if (codec === "OPUS") opus = m[1];
-    else if (VIDEO_CODECS.has(codec)) video.add(m[1]);
-  }
-  const hasFmtp = new Set<string>();
-  const out = lines.map((l) => {
-    const m = /^a=fmtp:(\d+) (.*)$/.exec(l);
-    if (!m) return l;
-    hasFmtp.add(m[1]);
-    if (m[1] === opus && !m[2].includes("stereo=1")) return `${l};stereo=1;sprop-stereo=1;maxaveragebitrate=192000`;
-    if (startKbps > 0 && video.has(m[1]) && !m[2].includes("x-google-start-bitrate")) return `${l};x-google-start-bitrate=${startKbps}`;
-    return l;
-  });
-  // Codecs with no fmtp line (VP8 usually) get one right after their rtpmap.
-  if (startKbps > 0)
-    for (let i = out.length - 1; i >= 0; i--) {
-      const m = /^a=rtpmap:(\d+) /.exec(out[i]);
-      if (m && video.has(m[1]) && !hasFmtp.has(m[1])) out.splice(i + 1, 0, `a=fmtp:${m[1]} x-google-start-bitrate=${startKbps}`);
+  return sdp.replace(/\r?\n/g, "\r\n").split(/(?=^m=)/m).map((section) => {
+    const lines = section.split("\r\n");
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const match = /^a=rtpmap:(\d+) ([\w-]+)\//i.exec(lines[i]);
+      if (!match) continue;
+      const codec = match[2].toUpperCase();
+      const prefix = "a=fmtp:" + match[1] + " ";
+      const index = lines.findIndex((line) => line.startsWith(prefix));
+      const params = index < 0 ? [] : lines[index].slice(prefix.length).split(";").map((p) => p.trim()).filter(Boolean);
+      if (codec === "OPUS" && section.startsWith("m=audio ")) {
+        for (const param of ["stereo=1", "sprop-stereo=1", "maxaveragebitrate=192000"]) {
+          const key = param.split("=")[0] + "=";
+          const old = params.findIndex((p) => p.startsWith(key));
+          if (old < 0) params.push(param);
+          else params[old] = param;
+        }
+      } else if (section.startsWith("m=video ") && startKbps > 0 && VIDEO_CODECS.has(codec)) {
+        if (!params.some((p) => p.startsWith("x-google-start-bitrate="))) params.push("x-google-start-bitrate=" + startKbps);
+      } else continue;
+      if (index < 0) lines.splice(i + 1, 0, prefix + params.join(";"));
+      else lines[index] = prefix + params.join(";");
     }
-  return out.join("\r\n");
+    return lines.join("\r\n");
+  }).join("");
 }
 
 /** Where the bitrate starts (kbps): half the target, at most 5 Mbps, so weak links don't choke at the start. */

@@ -124,13 +124,13 @@ export function cleanValue(key: string, v: unknown): unknown {
 }
 
 /** Keeps only valid registers that `author` is allowed to write. */
-export function sanitizeRegs(raw: unknown, author: string): Regs {
+export function sanitizeRegs(raw: unknown, author: string, limit = 20000): Regs {
   const out: Regs = {};
   const o = obj(raw);
   if (!o) return out;
   let n = 0;
   for (const [key, reg] of Object.entries(o)) {
-    if (++n > 20000) break;
+    if (++n > limit) break;
     if (!KEY_RE.test(key)) continue;
     if ((key[0] === "r" || key[0] === "n") && !key.endsWith(":" + author)) continue;
     if (key.startsWith("m:") && key.slice(2) !== author) continue;
@@ -147,7 +147,8 @@ export function sanitizeRegs(raw: unknown, author: string): Regs {
 /** Newest write wins; same time -> higher author key wins (every device picks the same). */
 export function putWinner(win: Map<string, Winner>, key: string, v: unknown, t: number, by: string) {
   const cur = win.get(key);
-  if (!cur || t > cur.t || (t === cur.t && by > cur.by)) win.set(key, { v, t, by });
+  if (!cur || t > cur.t || (t === cur.t && (by > cur.by || (by === cur.by && JSON.stringify(v) > JSON.stringify(cur.v)))))
+    win.set(key, { v, t, by });
 }
 
 /**

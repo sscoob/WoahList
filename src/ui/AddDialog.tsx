@@ -1,13 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Check, LoaderCircle, Plus, Search, X } from "lucide-preact";
 import { app, closeModal, toast, useApp } from "../core/store";
-import { addResults } from "../core/engine";
+import { addResults, freshResults, go } from "../core/engine";
 import { CAT_LABEL, STATUSES, STATUS_INFO, catOf, splitCat, type Status } from "../core/model";
 import { TABS, detailLine, idFor, isLink, norm, sameWork, search, splitTypeWord, tabOf, type Result } from "../core/search";
 import { sfx } from "../core/sfx";
 import { KindIcon, Poster, cx, tip } from "./common";
 
 const EXAMPLES = ["Inception", "Frieren", "Solo Leveling", "Severance", "Omniscient Reader", "Project Hail Mary"];
+
+export function stableResults(early: Result[], final: Result[]) {
+  const rest = [...final];
+  return [...early.map((row) => {
+    const index = rest.findIndex((r) => r.id === row.id || sameWork(r, row));
+    return index < 0 ? row : rest.splice(index, 1)[0];
+  }), ...rest];
+}
 
 export function AddDialog({ initialQuery }: { initialQuery?: string }) {
   const tag = useApp((s) => s.active);
@@ -68,8 +76,19 @@ export function AddDialog({ initialQuery }: { initialQuery?: string }) {
           if (ctrl.signal.aborted) return;
           // Late results re-sort the list only if the person hasn't started using it; otherwise they go at the end.
           setResults((prev) =>
-            shownEarly.current && touched.current ? [...prev, ...out.results.filter((r) => !prev.some((p) => p.id === r.id || sameWork(p, r)))] : out.results,
+            shownEarly.current && touched.current ? stableResults(prev, out.results) : out.results,
           );
+          if (shownEarly.current) {
+            setPicked((prev) => {
+              if (!prev.size) return prev;
+              const next = new Map<string, Result>();
+              for (const p of prev.values()) {
+                const row = out.results.find((r) => r.id === p.id || sameWork(r, p)) ?? p;
+                next.set(row.id, row);
+              }
+              return next;
+            });
+          }
           setFailed(out.failed);
           setSearched(q.trim());
           if (!touched.current) setCursor(0);
@@ -123,13 +142,13 @@ export function AddDialog({ initialQuery }: { initialQuery?: string }) {
   const inList = (r: Result) => inListIds.has(r.id) || !!view?.byId.has(r.id);
   const toggle = (r: Result) => {
     touched.current = true;
-    if (inList(r)) return;
     setPicked((prev) => {
       const next = new Map(prev);
-      if (next.has(r.id)) {
-        next.delete(r.id);
+      const old = [...next.values()].find((p) => p.id === r.id || sameWork(p, r));
+      if (old) {
+        next.delete(old.id);
         sfx.unpop();
-      } else {
+      } else if (!inList(r)) {
         next.set(r.id, r);
         sfx.pop();
       }
@@ -148,12 +167,12 @@ export function AddDialog({ initialQuery }: { initialQuery?: string }) {
 
   const submit = () => {
     if (!tag || !picked.size) return;
-    const fresh = [...picked.values()].filter((r) => !view?.byId.has(r.id));
+    const fresh = view ? freshResults(view, [...picked.values()]) : [];
     const n = addResults(tag, fresh, target);
     if (n) {
       sfx.success();
       toast(n === 1 ? `Added ${fresh[0].title} to ${STATUS_INFO[target].label}` : `Added ${n} titles to ${STATUS_INFO[target].label}`, { kind: "ok" });
-      if (app.get().channel !== target && (STATUSES as string[]).includes(app.get().channel)) app.set({ channel: target });
+      if (app.get().channel !== target && (STATUSES as string[]).includes(app.get().channel)) go(tag, target);
     }
     closeModal();
   };
@@ -162,7 +181,7 @@ export function AddDialog({ initialQuery }: { initialQuery?: string }) {
     if (e.key === "ArrowDown") {
       e.preventDefault();
       touched.current = true;
-      setCursor((c) => Math.min(rows.length - 1, c + 1));
+      setCursor((c) => Math.max(0, Math.min(rows.length - 1, c + 1)));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       touched.current = true;
@@ -277,7 +296,7 @@ export function AddDialog({ initialQuery }: { initialQuery?: string }) {
         )}
         {rows.map((r, i) => {
           const isIn = inList(r);
-          const on = picked.has(r.id);
+          const on = picked.has(r.id) || [...picked.values()].some((p) => sameWork(p, r));
           const isCustom = r === custom;
           return (
             <button

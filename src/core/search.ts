@@ -30,6 +30,7 @@ export interface Result {
 const TIMEOUT = 8000;
 
 async function getJson<T>(url: string, signal: AbortSignal, init?: RequestInit): Promise<T> {
+  signal.throwIfAborted();
   const ctrl = new AbortController();
   const stop = () => ctrl.abort();
   signal.addEventListener("abort", stop);
@@ -63,7 +64,13 @@ const yearOf = (s: string | undefined | null) => {
   return m ? Number(m[0]) : undefined;
 };
 
-const clean = (u: string | undefined | null) => safeUrl(u ? u.split("?")[0] : undefined, true);
+function clean(u: string | undefined | null) {
+  const url = safeUrl(u, true);
+  if (!url || !/[?&]utm(?:_[^=&#]*)?=/i.test(url)) return url;
+  const parsed = new URL(url);
+  parsed.search = parsed.search.slice(1).split("&").filter((p) => !/^utm(?:_[^=]*)?=/i.test(p)).join("&");
+  return parsed.href;
+}
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
@@ -99,8 +106,8 @@ const popBonus = (pop: number | undefined, unit: number, max = 14) => (pop && po
 /** Source weights: screen sources first (this is a watchlist), then reading, Wikipedia last. */
 const BIAS = { imdbMovie: 14, imdbShow: 12, tvmaze: 10, anime: 12, read: 10, kitsu: 8, ol: 2, wiki: -20, wikiOnly: 10 };
 
-function make(r: Omit<Result, "id" | "score">, rank: number, q: string, bias: number, pop = 0): Result {
-  const match = matchScore([r.title, ...(r.alt ?? [])], q);
+function make(r: Omit<Result, "id" | "score">, rank: number, q: string, bias: number, pop = 0, otherMatch = 0): Result {
+  const match = Math.max(otherMatch, matchScore([r.title, ...(r.alt ?? [])], q));
   let score = match + bias - rank * 4 + pop;
   if (r.poster) score += 4;
   if (r.year) score += 1;
@@ -125,7 +132,7 @@ export function parseCinemeta(data: unknown, type: "movie" | "series", q: string
     const ref = imdb ?? m.id;
     if (!ref) continue;
     const kind: Kind = type === "movie" ? "movie" : "show";
-    const ran = m.releaseInfo?.trim();
+    const ran = String(m.releaseInfo ?? "").trim();
     // No year = unreleased or very obscure, and it looks like a duplicate next to the real one.
     if (!yearOf(ran)) continue;
     out.push(
@@ -175,7 +182,7 @@ interface TvShow {
 }
 
 export function parseTvmaze(data: unknown, q: string): Result[] {
-  return ((data as TvShow[]) ?? []).slice(0, 8).map(({ show }, i) => {
+  return (Array.isArray(data) ? data as TvShow[] : []).filter((row) => row?.show?.id && typeof row.show.name === "string" && row.show.name.trim()).slice(0, 8).map(({ show }, i) => {
     const where = show.network?.name ?? show.webChannel?.name;
     const imdb = show.externals?.imdb && /^tt\d{5,10}$/.test(show.externals.imdb) ? show.externals.imdb : undefined;
     return make(
@@ -241,7 +248,8 @@ export function parseAnilist(data: unknown, q: string): Result[] {
   const reads = d?.m?.media ?? [];
   const out: Result[] = [];
   anime.forEach((m, i) => {
-    const title = m.title.english || m.title.romaji || "Untitled";
+    const title = m?.title && aniNames(m)[0];
+    if (!m?.id || !title) return;
     const fmt = m.format === "MOVIE" ? "Movie" : m.format === "TV" ? "Series" : m.format ? cap(m.format.replace(/_/g, " ").toLowerCase()) : undefined;
     out.push(
       make(
@@ -264,7 +272,8 @@ export function parseAnilist(data: unknown, q: string): Result[] {
     );
   });
   reads.forEach((m, i) => {
-    const title = m.title.english || m.title.romaji || "Untitled";
+    const title = m?.title && aniNames(m)[0];
+    if (!m?.id || !title) return;
     const fmt = aniFmt(m.format, m.countryOfOrigin);
     const isNovel = m.format === "NOVEL";
     const count = isNovel ? (m.volumes ? `${m.volumes} vols` : null) : m.chapters ? `${m.chapters} ch` : null;
@@ -301,14 +310,19 @@ const ANI_FIELDS = "id title{romaji english native} synonyms coverImage{large} s
 
 const wait = (ms: number, signal: AbortSignal) =>
   new Promise<void>((ok, fail) => {
-    const t = setTimeout(ok, ms);
-    signal.addEventListener("abort", () => {
+    signal.throwIfAborted();
+    const stop = () => {
       clearTimeout(t);
-      fail(new DOMException("aborted", "AbortError"));
-    });
+      fail(signal.reason);
+    };
+    const t = setTimeout(() => {
+      signal.removeEventListener("abort", stop);
+      ok();
+    }, ms);
+    signal.addEventListener("abort", stop, { once: true });
   });
 
-async function anilist(q: string, signal: AbortSignal): Promise<Result[]> {
+async function anilist(q: string, signal: AbortSignal, onPartial: () => void): Promise<Result[]> {
   const query =
     "query($s:String){" +
     `a:Page(perPage:6){media(search:$s,type:ANIME,isAdult:false,sort:SEARCH_MATCH){${ANI_FIELDS} seasonYear episodes}}` +
@@ -319,20 +333,25 @@ async function anilist(q: string, signal: AbortSignal): Promise<Result[]> {
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify({ query, variables: { s: q } }),
   };
+  const request = async () => {
+    const body = await getJson<{ data?: unknown; errors?: unknown[] }>("https://graphql.anilist.co", signal, init);
+    if (!body?.data || body.errors?.length) throw new Error("AniList search failed");
+    return parseAnilist(body, q);
+  };
   try {
-    return parseAnilist(await getJson("https://graphql.anilist.co", signal, init), q);
+    return await request();
   } catch (e) {
     // AniList allows only a few searches a minute. One short retry, then Kitsu fills in.
     if (signal.aborted) throw e;
     if (String(e).includes("429")) {
       await wait(1500, signal);
       try {
-        return parseAnilist(await getJson("https://graphql.anilist.co", signal, init), q);
+        return await request();
       } catch {
         if (signal.aborted) throw e;
       }
     }
-    return kitsu(q, signal);
+    return kitsu(q, signal, onPartial);
   }
 }
 
@@ -431,15 +450,17 @@ export function parseKitsu(anime: unknown, manga: unknown, q: string): Result[] 
   return out;
 }
 
-async function kitsu(q: string, signal: AbortSignal): Promise<Result[]> {
+async function kitsu(q: string, signal: AbortSignal, onPartial: () => void): Promise<Result[]> {
   const s = encodeURIComponent(q);
   const f = "canonicalTitle,titles,subtype,startDate,status,popularityRank,posterImage";
   const base = "https://kitsu.io/api/edge";
-  const [anime, manga] = await Promise.all([
+  const [anime, manga] = await Promise.allSettled([
     getJson(`${base}/anime?filter%5Btext%5D=${s}&page%5Blimit%5D=6&fields%5Banime%5D=${f},episodeCount`, signal),
     getJson(`${base}/manga?filter%5Btext%5D=${s}&page%5Blimit%5D=10&fields%5Bmanga%5D=${f},chapterCount`, signal),
   ]);
-  return parseKitsu(anime, manga, q);
+  if (anime.status === "rejected" && manga.status === "rejected") throw anime.reason;
+  if (anime.status === "rejected" || manga.status === "rejected") onPartial();
+  return parseKitsu(anime.status === "fulfilled" ? anime.value : null, manga.status === "fulfilled" ? manga.value : null, q);
 }
 
 // ---------- Open Library (books + novels) ----------
@@ -455,7 +476,7 @@ interface OlDoc {
 
 /** Volumes and box sets ("Vol. 3", "Books 1-4") are noise: the series is what people add. */
 const VOLUME_RE =
-  /\b(vol(ume)?\.?|tome|band|books?)\s*(\d|one|two|three|four|five|six|seven|eight|nine|ten)\b|\bn\.\s?\d|\bbox(ed)? set\b|\bcollection\b|\bomnibus\b/i;
+  /\b(vol(ume)?\.?|tome|band|books?)\s*(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\b|\bn\.\s?\d|\bbox(ed)? set\b|\bcollection\b|\bomnibus\b/i;
 
 export function olFmt(subjects: string[] | undefined): Fmt | undefined {
   const s = (subjects ?? []).slice(0, 40).join(" | ").toLowerCase();
@@ -472,11 +493,12 @@ export function parseOpenLibrary(data: unknown, q: string): Result[] {
   const docs = (data as { docs?: OlDoc[] })?.docs ?? [];
   const out: Result[] = [];
   for (const d of docs) {
-    if (!d.key || !/^\/works\/OL\d+W$/.test(d.key) || !d.title?.trim()) continue;
+    if (!d?.key || !/^\/works\/OL\d+W$/.test(d.key) || typeof d.title !== "string" || !d.title.trim()) continue;
     const t = d.title.trim();
     // Volumes ("Vol. 3", "Solo Leveling 02", "... 1 (comic)"), study guides, and loose matches are noise.
-    if (VOLUME_RE.test(t) || /\s0?\d{1,2}$/.test(t) || /\((light |web )?(novel|comic|manga|manhwa)\)$/i.test(t) || /^study guide\b/i.test(t)) continue;
-    if (matchScore([t], q) < 34 && matchScore(d.author_name?.slice(0, 2) ?? [], q) < 34) continue;
+    if (VOLUME_RE.test(t) || (/\s0?\d{1,2}$/.test(t) && norm(t) !== norm(q)) || /\((light |web )?(novel|comic|manga|manhwa)\)$/i.test(t) || /^study guide\b/i.test(t)) continue;
+    const authorMatch = matchScore(d.author_name?.slice(0, 2) ?? [], q);
+    if (matchScore([t], q) < 34 && authorMatch < 34) continue;
     if (!d.cover_i && (d.edition_count ?? 0) < 3) continue;
     const fmt = olFmt(d.subject);
     // Open Library lists manga as single volumes; AniList and Kitsu cover comics properly.
@@ -499,6 +521,7 @@ export function parseOpenLibrary(data: unknown, q: string): Result[] {
         q,
         BIAS.ol,
         popBonus(d.edition_count ?? 0, 1, 9),
+        authorMatch,
       ),
     );
     if (out.length >= 8) break;
@@ -522,13 +545,13 @@ interface WikiPage {
 }
 
 export function wikiKind(desc: string): Kind | null {
-  const d = desc.toLowerCase();
+  const d = desc.toLowerCase().split(/\bbased on\b/)[0];
   if (/\b(score|soundtrack|awards?|ceremony|festival|accolades|filmography|discography|episodes)\b/.test(d)) return null;
   if (/\b(person|people|actor|actress|singer|rapper|politician|footballer|player|company|studio|organization|city|town|village|album|song|single|character)\b/.test(d) && !/\b(film|series|show)\b/.test(d)) return null;
   if (/\banime\b/.test(d)) return "anime";
   if (/\bvideo game\b/.test(d)) return "game";
   if (/\byoutube\b/.test(d) && !/\byoutuber\b/.test(d)) return "video";
-  if (/\b(manga|manhwa|manhua|webtoon|comic|comics|light novel|web novel)\b/.test(d)) return "book";
+  if (/\b(manga|manhwa|manhua|webtoon|comic|comics|light novel|web novel|novel series|book series|series of (?:books|novels))\b/.test(d)) return "book";
   if (/\b(series|sitcom|miniseries|show|programme|program|soap opera|serial|season)\b/.test(d)) return "show";
   if (/\b(film|movie|documentary)\b/.test(d)) return "movie";
   if (/\b(novel|book|novella)\b/.test(d)) return "book";
@@ -549,7 +572,8 @@ export function wikiFmt(desc: string): Fmt | undefined {
 }
 
 export function parseWiki(data: unknown, q: string): Result[] {
-  const pages = ((data as { query?: { pages?: WikiPage[] } })?.query?.pages ?? []).slice().sort((a, b) => a.index - b.index);
+  const pages = ((data as { query?: { pages?: WikiPage[] } })?.query?.pages ?? [])
+    .filter((p) => p?.pageid && typeof p.title === "string" && typeof p.description === "string").sort((a, b) => a.index - b.index);
   const out: Result[] = [];
   for (const p of pages) {
     const desc = p.description ?? "";
@@ -596,8 +620,14 @@ export function isLink(q: string) {
 }
 
 export function youtubeId(url: string): string | null {
-  const m = url.match(/(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|live\/|embed\/)|youtu\.be\/)([\w-]{11})/i);
-  return m ? m[1] : null;
+  try {
+    const u = new URL(/^https?:\/\//i.test(url) ? url : "https://" + url);
+    const id = u.hostname === "youtu.be" ? u.pathname.slice(1)
+      : /(^|\.)youtube\.com$/i.test(u.hostname) ? (u.pathname === "/watch" ? u.searchParams.get("v") : u.pathname.match(/^\/(?:shorts|live|embed)\/([^/]+)\/?$/)?.[1]) : null;
+    return id && /^[\w-]{11}$/.test(id) ? id : null;
+  } catch {
+    return null;
+  }
 }
 
 interface OEmbed {
@@ -682,7 +712,7 @@ async function resolveLink(raw: string, signal: AbortSignal): Promise<Result[]> 
 }
 
 // ---------- matching + merging ----------
-type Like = { title: string; kind: Kind; fmt?: Fmt; year?: number; alt?: string[]; imdb?: string };
+type Like = { title: string; kind: Kind; fmt?: Fmt; year?: number; alt?: string[]; imdb?: string; src?: string; url?: string };
 
 const TEXT_FMTS: Cat[] = ["novel", "lnovel", "wnovel", "book"];
 
@@ -706,7 +736,10 @@ const namesOf = (r: Like) => {
 
 /** Same work? Same IMDb id, or a shared name + compatible type + years at most 1 apart (or unknown). */
 export function sameWork(a: Like, b: Like): boolean {
-  if (a.imdb && b.imdb) return a.imdb === b.imdb;
+  if (a.src?.startsWith("url:") && b.src?.startsWith("url:")) return (!!a.url && a.url === b.url) || a.src === b.src;
+  const imdbA = a.imdb ?? a.src?.match(/^imdb:(tt\d+)$/)?.[1];
+  const imdbB = b.imdb ?? b.src?.match(/^imdb:(tt\d+)$/)?.[1];
+  if (imdbA && imdbB) return imdbA === imdbB;
   if (!catsMatch(catOf(a), catOf(b))) return false;
   if (a.year && b.year && Math.abs(a.year - b.year) > 1) return false;
   const an = namesOf(a);
@@ -741,6 +774,7 @@ export function combine(lists: Result[][]): Result[] {
     } else {
       k = { ...k, poster: k.poster ?? r.poster, year: k.year ?? r.year, imdb: k.imdb ?? r.imdb, sub: k.sub ?? r.sub, alt: [...(k.alt ?? []), r.title, ...(r.alt ?? [])] };
     }
+    k.match = Math.max(out[i].match ?? 0, r.match ?? 0);
     out[i] = k;
   }
   out.forEach((r, i) => (r.score += (seenBy[i].size - 1) * SEEN_BONUS));
@@ -788,6 +822,7 @@ const TYPE_WORDS: [RegExp, string][] = [
 /** "solo leveling manhwa" -> { query: "solo leveling", tab: "manhwa" }. Only strips words titles rarely end with. */
 export function splitTypeWord(q: string): { query: string; tab?: string } {
   const t = q.trim();
+  if (isLink(t)) return { query: t };
   for (const [re, tab] of TYPE_WORDS) {
     const m = t.match(re);
     if (!m) continue;
@@ -815,16 +850,18 @@ const EARLY_MS = 1600;
  */
 export async function search(q: string, signal: AbortSignal, onEarly?: (o: SearchOutcome) => void): Promise<SearchOutcome> {
   const query = q.trim();
+  signal.throwIfAborted();
   if (!query) return { results: [], failed: [] };
   if (isLink(query)) return { results: await resolveLink(query, signal), failed: [] };
-  const key = norm(query) || query.toLowerCase();
+  const key = query.toLowerCase();
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.out;
+  const partialFailures: string[] = [];
   const sources: [string, Promise<Result[]>][] = [
     ["IMDb", cinemeta(query, "movie", signal)],
     ["IMDb", cinemeta(query, "series", signal)],
     ["TVmaze", tvmaze(query, signal)],
-    ["AniList", anilist(query, signal)],
+    ["AniList", anilist(query, signal, () => partialFailures.push("Kitsu"))],
     ["Open Library", openLibrary(query, signal)],
     ["Wikipedia", wikipedia(query, signal)],
   ];
@@ -832,10 +869,21 @@ export async function search(q: string, signal: AbortSignal, onEarly?: (o: Searc
   const errs: boolean[] = sources.map(() => false);
   const outcome = (): SearchOutcome => ({
     results: combine(lists.filter((l): l is Result[] => !!l)),
-    failed: [...new Set(sources.filter((_, i) => errs[i]).map(([n]) => n))],
+    failed: [...new Set([...partialFailures, ...sources.filter((_, i) => errs[i]).map(([n]) => n)])],
   });
+  let due = false;
+  let remaining = sources.length;
+  const showEarly = () => {
+    if (!due || !onEarly || signal.aborted || !remaining || !lists.some((l) => l?.length)) return;
+    const partial = outcome();
+    if (partial.results.length) {
+      due = false;
+      onEarly(partial);
+    }
+  };
   const early = setTimeout(() => {
-    if (!signal.aborted && onEarly && lists.some((l) => l?.length)) onEarly(outcome());
+    due = true;
+    showEarly();
   }, EARLY_MS);
   try {
     await Promise.all(
@@ -843,7 +891,7 @@ export async function search(q: string, signal: AbortSignal, onEarly?: (o: Searc
         p.then(
           (r) => void (lists[i] = r),
           () => void (errs[i] = true),
-        ),
+        ).then(() => { remaining--; showEarly(); }),
       ),
     );
   } finally {

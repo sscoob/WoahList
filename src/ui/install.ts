@@ -32,11 +32,14 @@ export async function promptInstall() {
     return;
   }
   sfx.tap();
-  await deferred.prompt();
-  const { outcome } = await deferred.userChoice;
-  if (outcome === "accepted") {
-    deferred = null;
-    app.set({ install: false });
+  const event = deferred;
+  deferred = null;
+  app.set({ install: false });
+  try {
+    await event.prompt();
+    await event.userChoice;
+  } catch {
+    openModal({ type: "install" });
   }
 }
 

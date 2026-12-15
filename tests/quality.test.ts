@@ -37,6 +37,18 @@ describe("tuneAnswer", () => {
   it("is idempotent", () => {
     expect(tuneAnswer(out, 4000)).toBe(out);
   });
+
+  it("sets each Opus parameter once, even if only sprop-stereo was present", () => {
+    const partial = ANSWER.replace("minptime=10;useinbandfec=1", "sprop-stereo=1;stereo=0;maxaveragebitrate=64000");
+    expect(tuneAnswer(partial, 0)).toContain("sprop-stereo=1;stereo=1;maxaveragebitrate=192000");
+  });
+
+  it("creates missing audio parameters and scopes reused payload IDs to their media section", () => {
+    const reused = ANSWER.replace("a=fmtp:111 minptime=10;useinbandfec=1\r\n", "").replaceAll("96", "111");
+    const out = tuneAnswer(reused, 4000);
+    expect(out).toContain("a=rtpmap:111 opus/48000/2\r\na=fmtp:111 stereo=1;sprop-stereo=1;maxaveragebitrate=192000");
+    expect(out).toContain("a=rtpmap:111 VP8/90000\r\na=fmtp:111 x-google-start-bitrate=4000");
+  });
   it("does nothing to video when start is 0", () => {
     expect(tuneAnswer(ANSWER, 0)).not.toContain("x-google");
   });
