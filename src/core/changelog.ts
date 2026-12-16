@@ -1,6 +1,16 @@
 // Newest first. The first note of the current version shows in the "Updated" toast.
 export const CHANGELOG: { version: string; date: string; notes: string[] }[] = [
   {
+    version: "0.5.0",
+    date: "2026-12-17",
+    notes: [
+      "Episode & chapter progress tracking with one-tap +1 and a shared “where we left off” note",
+      "Crew Stats & Taste Match in People: toughest critic, hype machine, most 11s, Hall of Fame, and taste match %",
+      "Go Live chat & floating emoji reactions right over the stream (peer-to-peer, no servers)",
+      "Watch Party ready-check pings (“Starting in 5 min — I'm in!”), Light / Dark / System theme, and Markdown/JSON list export",
+    ],
+  },
+  {
     version: "0.4.1",
     date: "2026-12-16",
     notes: [
