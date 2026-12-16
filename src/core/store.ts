@@ -3,6 +3,7 @@ import { useEffect, useReducer, useRef } from "preact/hooks";
 import type { RoomView } from "./crdt";
 import type { Status } from "./model";
 import type { ThemePref } from "./theme";
+import type { PartyPing } from "./party";
 
 export type Channel = Status | "live" | "sites" | "activity" | "people";
 
@@ -93,6 +94,8 @@ export interface Presence {
   live?: LiveInfo;
   /** sid of the stream they're watching */
   v?: string;
+  party?: PartyPing;
+  ready?: string;
 }
 
 export type Modal =
@@ -144,6 +147,8 @@ export interface AppState {
   viewing: ViewState | null;
   streamChat: StreamMsg[];
   streamBursts: StreamBurst[];
+  party: Record<string, PartyPing>;
+  partyReady: Record<string, string>;
 }
 
 const initial: AppState = {
@@ -172,6 +177,8 @@ const initial: AppState = {
   viewing: null,
   streamChat: [],
   streamBursts: [],
+  party: {},
+  partyReady: {},
 };
 
 let state = initial;

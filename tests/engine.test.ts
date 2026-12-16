@@ -198,3 +198,38 @@ it("sets, updates, and clears item progress with setProgress", async () => {
   engine.setProgress(tag, id, null);
   expect(engine.getRoom(tag)?.byId.get(id)?.progress).toBeUndefined();
 });
+
+it("broadcasts watch party pings, handles peer ready-check toasts, and cancels cleanly", async () => {
+  const { tag, key } = await roomKeys(secret);
+  await engine.joinRoom(code);
+
+  engine.startParty(tag, "Dune", 5, "abcd1234");
+  const mine = app.get().party[tag];
+  expect(mine).toMatchObject({ title: "Dune", itemId: "abcd1234", by: engine.myPub() });
+  expect(app.get().partyReady[tag]).toBe(mine.id);
+  await vi.waitFor(() => expect(relay.publish).toHaveBeenCalledWith(expect.objectContaining({ kind: 20078 })));
+
+  engine.cancelParty(tag);
+  expect(app.get().party[tag]).toBeUndefined();
+  expect(app.get().partyReady[tag]).toBeUndefined();
+
+  // Receive a watch party ping from a peer and click the toast action.
+  const { generateSecretKey, getPublicKey } = await import("nostr-tools/pure");
+  const { sign, KIND_PRESENCE, tTag } = await import("../src/core/relay");
+  const peerSk = generateSecretKey();
+  const peerPub = getPublicKey(peerSk);
+  const now = Date.now();
+  const peerParty = { id: "peerparty1", title: "Oldboy", startAt: now + 5 * 60_000, by: peerPub, at: now };
+  const content = await sealJson(await importKey(key), { party: peerParty, ready: peerParty.id, ts: now }, "p:" + tag);
+  await relay.receive(sign(peerSk, KIND_PRESENCE, [["t", tTag(tag)]], content, Math.floor(now / 1000)));
+
+  expect(app.get().presence[tag]?.[peerPub]?.party?.title).toBe("Oldboy");
+  const pingToast = app.get().toasts.find((t) => t.text.includes("Oldboy") && t.action?.label === "I'm in!");
+  expect(pingToast).toBeDefined();
+  pingToast!.action!.run();
+  expect(app.get().partyReady[tag]).toBe("peerparty1");
+
+  // Toggle ready off.
+  engine.togglePartyReady(tag, "peerparty1");
+  expect(app.get().partyReady[tag]).toBeUndefined();
+});

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { ArrowDown, ArrowUp, ArrowUpToLine, Check, Copy, ExternalLink, Pencil, Play, Trash, X } from "lucide-preact";
+import { ArrowDown, ArrowUp, ArrowUpToLine, Check, Clock, Copy, ExternalLink, Pencil, Play, Trash, X } from "lucide-preact";
 import { closeModal, toast, useApp } from "../core/store";
-import { editItem, moveInNext, moveToTop, rate, removeItem, restoreItem, setProgress, setTake, setWatching } from "../core/engine";
+import { editItem, moveInNext, moveToTop, rate, removeItem, restoreItem, setProgress, setTake, setWatching, startParty } from "../core/engine";
 import { CATS, CAT_LABEL, STATUSES, STATUS_INFO, bumpProgress, catOf, colorOf, isReading, ratingLabel, splitCat, type Cat, type Fmt, type Kind, type ProgressVal, type Status } from "../core/model";
 import { safeUrl } from "../core/crdt";
 import { prettyHost, siteSearchUrl } from "../core/search";
@@ -16,6 +16,7 @@ export function ItemSheet({ id }: { id: string }) {
   const me = useApp((s) => s.me);
   const item = view?.byId.get(id);
   const [editing, setEditing] = useState(false);
+  const [partyOpen, setPartyOpen] = useState(false);
   const [copiedTitle, setCopiedTitle] = useState(false);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const segRef = useRef<HTMLDivElement>(null);
@@ -115,10 +116,48 @@ export function ItemSheet({ id }: { id: string }) {
                 <button class="btn btn--ghost btn--sm" onClick={() => setEditing(true)}>
                   <Pencil size={14} /> Edit
                 </button>
+                <button
+                  class={cx("btn btn--sm", partyOpen ? "btn--primary" : "btn--ghost")}
+                  onClick={() => {
+                    sfx.tap();
+                    setPartyOpen((v) => !v);
+                  }}
+                >
+                  <Clock size={14} /> Watch party
+                </button>
                 <button class="icon-btn sheet-copy" onClick={() => void copyTitle()} {...tip(copiedTitle ? "Copied!" : "Copy title")}>
                   {copiedTitle ? <Check size={15} /> : <Copy size={15} />}
                 </button>
               </div>
+              {partyOpen && (
+                <div class="party-pick" role="group" aria-label="Start a watch party">
+                  <span class="party-pick-label">Start:</span>
+                  {[
+                    { label: "Now", mins: 0 },
+                    { label: "5m", mins: 5 },
+                    { label: "15m", mins: 15 },
+                    { label: "30m", mins: 30 },
+                  ].map((opt) => (
+                    <button
+                      key={opt.label}
+                      class="chip chip--pick"
+                      onClick={() => {
+                        startParty(tag, item.title, opt.mins, item.id);
+                        sfx.live();
+                        setPartyOpen(false);
+                        toast(
+                          opt.mins === 0
+                            ? `Pinged the crew: starting ${item.title} now`
+                            : `Pinged the crew: starting ${item.title} in ${opt.mins}m`,
+                          { kind: "ok" },
+                        );
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </>
           )}
         </div>

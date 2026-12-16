@@ -1120,6 +1120,63 @@ input::placeholder {
   background: var(--neg-soft);
   color: var(--neg-text);
 }
+.banner--party {
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  color: var(--text);
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.party-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+.party-text {
+  line-height: 1.35;
+}
+.party-title {
+  font-weight: 700;
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.party-title:hover {
+  color: var(--accent-hover);
+}
+.party-time {
+  color: var(--accent);
+  font-weight: 600;
+}
+.party-sep,
+.party-count {
+  color: var(--muted);
+}
+.party-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+.party-avatars {
+  display: flex;
+  align-items: center;
+}
+.party-av {
+  display: inline-flex;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--bg);
+}
+.party-av + .party-av {
+  margin-left: -6px;
+}
+.party-ready {
+  border-color: var(--accent-line);
+  color: var(--accent);
+}
 
 /* ==================== grid + cards ==================== */
 .board-tools {
@@ -1993,6 +2050,15 @@ input::placeholder {
 .theme-opt.is-on svg {
   color: var(--accent-text);
 }
+.export-row {
+  flex-wrap: wrap;
+}
+.export-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
 .switch {
   width: 44px;
   height: 26px;
@@ -2193,6 +2259,20 @@ input::placeholder {
 .sheet-copy {
   background: var(--hover);
   border: 1px solid var(--line);
+}
+.party-pick {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+  animation: fade-up 0.2s var(--ease);
+}
+.party-pick-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-right: 2px;
 }
 .sheet-body {
   padding: 4px 24px 22px;

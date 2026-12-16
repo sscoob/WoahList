@@ -20,6 +20,7 @@ import { COLORS, ROOM_ICONS, colorOf } from "../core/model";
 import { safeUrl } from "../core/crdt";
 import { prettyHost } from "../core/search";
 import { CHANGELOG } from "../core/changelog";
+import { exportRoomJson, exportRoomMarkdown } from "../core/export";
 import { VERSION, applyUpdate } from "../core/update";
 import { sfx } from "../core/sfx";
 import { Avatar, DlgHead, cx, isStandalone } from "./common";
@@ -371,16 +372,55 @@ function Invite() {
 // ---------------- list settings ----------------
 function ListSettings() {
   const tag = useApp((s) => s.active);
-  const meta = useApp((s) => (s.active ? s.views[s.active]?.meta : null));
+  const view = useApp((s) => (s.active ? s.views[s.active] : undefined));
+  const meta = view?.meta ?? null;
   const [name, setName] = useState(meta?.name ?? "");
   const [icon, setIcon] = useState(meta?.icon ?? "🍿");
   const [color, setColor] = useState(meta?.color ?? 0);
+  const [copiedMd, setCopiedMd] = useState(false);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(copyTimer.current), []);
   if (!tag) return null;
   const save = (e: Event) => {
     e.preventDefault();
     renameRoom(tag, { name: name.trim() || meta?.name || "Watchlist", icon, color });
     sfx.success();
     closeModal();
+  };
+  const copyMarkdown = async () => {
+    if (!view) return;
+    const md = exportRoomMarkdown(view);
+    try {
+      await navigator.clipboard.writeText(md);
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = md;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    }
+    sfx.copy();
+    setCopiedMd(true);
+    clearTimeout(copyTimer.current);
+    copyTimer.current = setTimeout(() => setCopiedMd(false), 1600);
+    toast("Copied Markdown", { kind: "ok" });
+  };
+  const downloadJson = () => {
+    if (!view) return;
+    const json = exportRoomJson(view);
+    const slug = (view.meta?.name || "watchlist").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "watchlist";
+    const blob = new Blob([json], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${slug}.woahlist.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    sfx.copy();
+    toast("Downloaded JSON", { kind: "ok" });
   };
   return (
     <div class="dlg">
@@ -391,6 +431,24 @@ function ListSettings() {
           <span>List name</span>
           <input value={name} maxLength={40} onInput={(e) => setName((e.target as HTMLInputElement).value)} />
         </label>
+        {view && (
+          <div class="set-row export-row">
+            <div>
+              <b>Export list</b>
+              <small>Copy as Markdown or download a JSON backup</small>
+            </div>
+            <div class="export-acts">
+              <button type="button" class="btn btn--ghost btn--sm" onClick={() => void copyMarkdown()}>
+                {copiedMd ? <Check size={14} /> : <Copy size={14} />}
+                {copiedMd ? "Copied" : "Copy Markdown"}
+              </button>
+              <button type="button" class="btn btn--ghost btn--sm" onClick={downloadJson}>
+                <Download size={14} />
+                Download JSON
+              </button>
+            </div>
+          </div>
+        )}
         <div class="row-end">
           <button type="button" class="btn btn--danger-ghost" onClick={() => app.set({ modal: { type: "leave" } })}>
             Leave list

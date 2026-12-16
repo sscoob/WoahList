@@ -2,7 +2,8 @@ import { Component, type ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Menu, PanelRight, Plus, ScreenShare, ScreenShareOff, Search, UserPlus, Sparkles, WifiOff, X } from "lucide-preact";
 import { app, dismissToast, openModal, useApp, type Channel, type Toast } from "../core/store";
-import { go } from "../core/engine";
+import { cancelParty, go, togglePartyReady } from "../core/engine";
+import { activeParty } from "../core/party";
 import { applyUpdate } from "../core/update";
 import { isLink } from "../core/search";
 import { STATUS_INFO, type Status } from "../core/model";
@@ -16,7 +17,7 @@ import { MiniPlayer, StreamStage, useLives } from "./Stream";
 import { canStream, stopStream } from "../core/stream";
 import { Onboarding } from "./Onboarding";
 import { Logo } from "./Logo";
-import { Empty, TooltipHost, clearTip, cx, tip } from "./common";
+import { Avatar, Empty, TooltipHost, clearTip, cx, tip, useNow } from "./common";
 
 export function App() {
   const boot = useApp((s) => s.boot);
@@ -331,9 +332,81 @@ function Shell() {
 function Banners() {
   const online = useApp((s) => s.online);
   const update = useApp((s) => s.update);
-  if (!update && online) return null;
+  const tag = useApp((s) => s.active);
+  const view = useApp((s) => (s.active ? s.views[s.active] : undefined));
+  const me = useApp((s) => s.me);
+  const presence = useApp((s) => (s.active ? s.presence[s.active] : undefined));
+  const myParty = useApp((s) => (s.active ? s.party[s.active] ?? null : null));
+  const myReady = useApp((s) => (s.active ? s.partyReady[s.active] ?? null : null));
+  const now = useNow(10_000);
+  const partyInfo = tag && view && me ? activeParty(presence, myParty, myReady, me.pub, now) : null;
+
+  if (!update && online && !partyInfo) return null;
+
+  const isHost = !!partyInfo && !!me && partyInfo.by === me.pub;
+  const isReady = !!partyInfo && (isHost || myReady === partyInfo.party.id);
+  const hostName = partyInfo && me ? (isHost ? me.name : (view?.memberMap.get(partyInfo.by)?.name ?? "Someone")) : "";
+  const canOpenItem = !!partyInfo?.party.itemId && !!view?.byId.has(partyInfo.party.itemId);
+
   return (
     <div class="banners">
+      {partyInfo && tag && me && (
+        <div class="banner banner--party">
+          <div class="party-main">
+            <span aria-hidden="true">🎬</span>
+            <span class="party-text">
+              <b>{hostName}</b> is starting{" "}
+              {canOpenItem ? (
+                <button
+                  class="party-title"
+                  onClick={() => {
+                    sfx.open();
+                    openModal({ type: "item", id: partyInfo.party.itemId! });
+                  }}
+                >
+                  {partyInfo.party.title}
+                </button>
+              ) : (
+                <b>{partyInfo.party.title}</b>
+              )}{" "}
+              <span class="party-time">{partyInfo.countdown}</span>
+              <span class="party-sep"> · </span>
+              <span class="party-count">{partyInfo.readyPubs.length} ready</span>
+            </span>
+          </div>
+          <div class="party-right">
+            <div class="party-avatars">
+              {partyInfo.readyPubs.slice(0, 6).map((pub) => {
+                const m = pub === me.pub ? me : view?.memberMap.get(pub);
+                const name = m?.name ?? "Someone";
+                return (
+                  <span key={pub} class="party-av" {...tip(`${name} is in`)}>
+                    <Avatar name={name} color={m?.color} size={22} />
+                  </span>
+                );
+              })}
+            </div>
+            {isHost ? (
+              <button
+                class="btn btn--ghost btn--sm"
+                onClick={() => {
+                  sfx.tap();
+                  cancelParty(tag);
+                }}
+              >
+                Cancel
+              </button>
+            ) : (
+              <button
+                class={cx("btn btn--sm", isReady ? "btn--ghost party-ready" : "btn--primary")}
+                onClick={() => togglePartyReady(tag, partyInfo.party.id)}
+              >
+                {isReady ? "Ready ✓" : "I'm in!"}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       {update && (
         <button class="banner banner--update" onClick={applyUpdate}>
           <Sparkles size={15} /> A new version of WoahList is ready. <b>Update now</b>

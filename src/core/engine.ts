@@ -8,6 +8,7 @@ import * as relay from "./relay";
 import type { Event } from "./relay";
 import { app, toast, isOnline, type Channel, type Me, type Settings, type Presence } from "./store";
 import { sameWork, type Result } from "./search";
+import { activeParty, countdownText, isPartyActive, type PartyPing } from "./party";
 import { sfx } from "./sfx";
 import { applyTheme, watchSystemTheme } from "./theme";
 
@@ -417,6 +418,24 @@ async function ingest(ev: Event) {
 }
 
 const seenPresence = new Set<string>();
+const seenParties = new Set<string>();
+const PARTY_ID_RE = /^[0-9a-z]{4,32}$/;
+const ITEM_ID_RE = /^[a-z0-9]{4,24}$/;
+
+function cleanPartyPing(raw: unknown, author: string, now: number): PartyPing | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const o = raw as Record<string, unknown>;
+  if (typeof o.id !== "string" || !PARTY_ID_RE.test(o.id)) return undefined;
+  const title = typeof o.title === "string" ? o.title.trim().slice(0, 120) : "";
+  if (!title) return undefined;
+  const startAt = typeof o.startAt === "number" && Number.isFinite(o.startAt) ? o.startAt : undefined;
+  const at = typeof o.at === "number" && Number.isFinite(o.at) ? o.at : undefined;
+  if (startAt === undefined || at === undefined) return undefined;
+  if (startAt > now + 24 * 3600_000) return undefined;
+  const ping: PartyPing = { id: o.id, title, startAt, by: author, at: Math.min(now + 60_000, at) };
+  if (typeof o.itemId === "string" && ITEM_ID_RE.test(o.itemId)) ping.itemId = o.itemId;
+  return isPartyActive(ping, now) ? ping : undefined;
+}
 
 async function ingestPresence(rt: Rt, ev: Event) {
   if (me && ev.pubkey === me.pub) return;
@@ -425,7 +444,7 @@ async function ingestPresence(rt: Rt, ev: Event) {
   seenPresence.add(ev.id);
   const now = Math.floor(Date.now() / 1000);
   if (ev.created_at < now - 300 || ev.created_at > now + 300) return;
-  let p: { w?: unknown; off?: unknown; live?: unknown; v?: unknown; ts?: unknown };
+  let p: { w?: unknown; off?: unknown; live?: unknown; v?: unknown; ts?: unknown; party?: unknown; ready?: unknown };
   try {
     p = await openJson(rt.key, ev.content, "p:" + rt.data.tag);
   } catch {
@@ -443,7 +462,8 @@ async function ingestPresence(rt: Rt, ev: Event) {
       return;
     }
   }
-  const pres: Presence = { at: Date.now(), ca: ev.created_at, ...(ts !== undefined ? { ts } : {}) };
+  const nowMs = Date.now();
+  const pres: Presence = { at: nowMs, ca: ev.created_at, ...(ts !== undefined ? { ts } : {}) };
   if (typeof p.w === "string" && p.w) pres.w = p.w.slice(0, 200);
   if (p.off === true) pres.off = true;
   const live = p.live as Record<string, unknown> | undefined;
@@ -452,16 +472,50 @@ async function ingestPresence(rt: Rt, ev: Event) {
       sid: live.sid,
       res: String(live.res ?? "").slice(0, 12),
       fps: Math.min(240, Math.max(1, Number(live.fps) | 0 || 30)),
-      since: Math.min(Date.now(), Number(live.since) || Date.now()),
+      since: Math.min(nowMs, Number(live.since) || nowMs),
       a: live.a === true,
     };
   }
   if (!pres.off && typeof p.v === "string" && SID_RE.test(p.v)) pres.v = p.v;
+  if (!pres.off) {
+    const party = cleanPartyPing(p.party, ev.pubkey, nowMs);
+    if (party) pres.party = party;
+    if (typeof p.ready === "string" && PARTY_ID_RE.test(p.ready)) pres.ready = p.ready;
+  }
   // Fallback guard for older peers without `ts`: don't let a same-second non-live packet wipe a live stream.
   if (ts === undefined && prev?.ca === ev.created_at && prev.live && !pres.live && !pres.off) return;
   app.set((s) => ({ presence: { ...s.presence, [tag]: { ...(s.presence[tag] ?? {}), [ev.pubkey]: pres } } }));
+
+  if (pres.party && prev?.party?.id !== pres.party.id) {
+    const seenKey = `${tag}:${pres.party.id}`;
+    if (!seenParties.has(seenKey)) {
+      if (seenParties.size > 500) seenParties.clear();
+      seenParties.add(seenKey);
+      const st = app.get();
+      if (st.partyReady[tag] !== pres.party.id) {
+        const who = rt.view.memberMap.get(ev.pubkey)?.name ?? "Someone";
+        const when = countdownText(pres.party.startAt, nowMs);
+        const roomName = rt.view.meta?.name;
+        const suffix = st.active !== tag && roomName ? ` in ${roomName}` : "";
+        const partyId = pres.party.id;
+        sfx.notify();
+        toast(`${who} is starting ${pres.party.title} ${when}${suffix}`, {
+          kind: "info",
+          ms: 10_000,
+          action: {
+            label: "I'm in!",
+            run: () => {
+              if (app.get().partyReady[tag] !== partyId) togglePartyReady(tag, partyId);
+              if (app.get().active !== tag) go(tag);
+            },
+          },
+        });
+      }
+    }
+  }
+
   // Someone just came online: say hi back right away so they see us (and our stream) without waiting a minute.
-  if (!pres.off && !isOnline(prev, Date.now())) {
+  if (!pres.off && !isOnline(prev, nowMs)) {
     clearTimeout(helloTimer);
     helloTimer = setTimeout(() => void sendPresence(), 400 + Math.random() * 1200);
   }
@@ -559,14 +613,20 @@ async function sendPresence(off = false) {
   if (!sk || !me) return;
   clearTimeout(helloTimer);
   const st = app.get();
-  const ts = (lastPresTs = Math.max(Date.now(), lastPresTs + 1));
-  const w = st.watching && st.watching.until > Date.now() ? st.watching.title : undefined;
+  const now = Date.now();
+  const ts = (lastPresTs = Math.max(now, lastPresTs + 1));
+  const w = st.watching && st.watching.until > now ? st.watching.title : undefined;
   for (const rt of [...rooms.values()]) {
     const tag = rt.data.tag;
     const s = st.stream?.tag === tag ? st.stream : null;
     const live = s ? { sid: s.sid, res: s.label, fps: s.opts.fps, since: s.since, a: s.hasAudio } : undefined;
     const v = st.viewing?.tag === tag && st.viewing.phase !== "ended" && st.viewing.phase !== "failed" ? st.viewing.sid : undefined;
-    const content = await sealJson(rt.key, off ? { off: true, ts } : { w, live, v, ts }, "p:" + tag);
+    const myParty = st.party[tag];
+    const party = myParty && isPartyActive(myParty, now) ? myParty : undefined;
+    const myReady = st.partyReady[tag];
+    const act = activeParty(st.presence[tag], party ?? null, myReady ?? null, me.pub, now);
+    const ready = act && myReady === act.party.id ? myReady : undefined;
+    const content = await sealJson(rt.key, off ? { off: true, ts } : { w, live, v, party, ready, ts }, "p:" + tag);
     if (rooms.get(tag) !== rt) continue;
     void relay.publish(relay.sign(sk, relay.KIND_PRESENCE, [["t", relay.tTag(rt.data.tag)]], content, Math.floor(Date.now() / 1000)));
   }
@@ -579,6 +639,53 @@ export function sendPresenceNow() {
 
 export function setWatching(title: string | null) {
   app.set({ watching: title ? { title, until: Date.now() + 3 * 3600_000 } : null });
+  void sendPresence();
+}
+
+export function startParty(tag: string, title: string, mins: number, itemId?: string) {
+  if (!me || !rooms.has(tag)) return;
+  const clean = title.trim().slice(0, 120);
+  if (!clean) return;
+  const now = Date.now();
+  const ping: PartyPing = {
+    id: hex(randomBytes(6)),
+    title: clean,
+    ...(itemId ? { itemId } : {}),
+    startAt: now + Math.max(0, Math.round(mins)) * 60_000,
+    by: me.pub,
+    at: now,
+  };
+  app.set((s) => ({
+    party: { ...s.party, [tag]: ping },
+    partyReady: { ...s.partyReady, [tag]: ping.id },
+  }));
+  void sendPresence();
+}
+
+export function togglePartyReady(tag: string, partyId: string) {
+  if (!me || !rooms.has(tag)) return;
+  const isReady = app.get().partyReady[tag] === partyId;
+  app.set((s) => {
+    const partyReady = { ...s.partyReady };
+    if (isReady) delete partyReady[tag];
+    else partyReady[tag] = partyId;
+    return { partyReady };
+  });
+  if (isReady) sfx.unpop();
+  else sfx.pop();
+  void sendPresence();
+}
+
+export function cancelParty(tag: string) {
+  if (!me || !rooms.has(tag)) return;
+  app.set((s) => {
+    const party = { ...s.party };
+    const partyReady = { ...s.partyReady };
+    const prevId = party[tag]?.id;
+    delete party[tag];
+    if (prevId && partyReady[tag] === prevId) delete partyReady[tag];
+    return { party, partyReady };
+  });
   void sendPresence();
 }
 
@@ -774,7 +881,7 @@ export async function importTransfer(text: string): Promise<boolean> {
           /* ignore */
         }
       }
-      app.set({ order: [], views: {}, synced: {}, presence: {}, lastRead: {}, active: null });
+      app.set({ order: [], views: {}, synced: {}, presence: {}, lastRead: {}, party: {}, partyReady: {}, active: null });
       save(LS.read, {});
       save(LS.rooms, []);
       resubscribe();
@@ -870,11 +977,15 @@ export async function leaveRoom(tag: string) {
     const synced = { ...s.synced };
     const presence = { ...s.presence };
     const lastRead = { ...s.lastRead };
+    const party = { ...s.party };
+    const partyReady = { ...s.partyReady };
     delete views[tag];
     delete synced[tag];
     delete presence[tag];
     delete lastRead[tag];
-    return { order, views, synced, presence, lastRead, active: s.active === tag ? order[0] ?? null : s.active, modal: null };
+    delete party[tag];
+    delete partyReady[tag];
+    return { order, views, synced, presence, lastRead, party, partyReady, active: s.active === tag ? order[0] ?? null : s.active, modal: null };
   });
   save(LS.read, app.get().lastRead);
   saveRoomList({ remove: rt.data.code });

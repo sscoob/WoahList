@@ -1,0 +1,95 @@
+import type { RoomView } from "./crdt";
+import { CAT_LABEL, STATUSES, STATUS_INFO, catOf, fmtRating, ratingLabel } from "./model";
+
+export function exportRoomMarkdown(view: RoomView): string {
+  const title = [view.meta?.icon, view.meta?.name || "Watchlist"].filter(Boolean).join(" ");
+  const activeMembers = view.members.filter((m) => !m.left);
+  const lines: string[] = [
+    `# ${title}`,
+    "",
+    `${view.items.length} ${view.items.length === 1 ? "title" : "titles"} · ${activeMembers.length} ${activeMembers.length === 1 ? "member" : "members"}`,
+  ];
+
+  if (view.items.length === 0) {
+    lines.push("", "_No titles yet._");
+    return lines.join("\n") + "\n";
+  }
+
+  for (const st of STATUSES) {
+    const list = view.byStatus[st];
+    if (!list.length) continue;
+    lines.push("", `## ${STATUS_INFO[st].label} (${list.length})`, "");
+    for (const item of list) {
+      const cat = CAT_LABEL[catOf(item)];
+      const meta = [cat, item.year].filter(Boolean).join(" · ");
+      const head = item.url ? `[**${item.title}**](${item.url})` : `**${item.title}**`;
+      const avg = item.avg !== null ? ` — ${fmtRating(Math.round(item.avg * 10) / 10)}/10 (${ratingLabel(Math.round(item.avg))})` : "";
+      lines.push(`- ${head} (${meta})${avg}`);
+
+      const whoPubs = [...new Set([...Object.keys(item.ratings), ...Object.keys(item.takes)])].sort((a, b) =>
+        (view.memberMap.get(a)?.name ?? a).localeCompare(view.memberMap.get(b)?.name ?? b),
+      );
+      for (const pub of whoPubs) {
+        const who = view.memberMap.get(pub)?.name ?? "Someone";
+        const r = item.ratings[pub];
+        const take = item.takes[pub]?.text;
+        const parts: string[] = [];
+        if (r !== undefined) parts.push(`${fmtRating(r)}/10 (${ratingLabel(r)})`);
+        if (take) parts.push(`"${take}"`);
+        if (parts.length) lines.push(`  - ${who}: ${parts.join(" — ")}`);
+      }
+    }
+  }
+
+  return lines.join("\n") + "\n";
+}
+
+export function exportRoomJson(view: RoomView): string {
+  const payload = {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    meta: view.meta,
+    members: view.members.map((m) => ({
+      pub: m.pub,
+      name: m.name,
+      color: m.color,
+      ...(m.since !== undefined ? { since: m.since } : {}),
+      ...(m.left ? { left: true } : {}),
+    })),
+    sites: view.sites.map((s) => ({
+      id: s.id,
+      name: s.name,
+      url: s.url,
+    })),
+    items: STATUSES.flatMap((st) =>
+      view.byStatus[st].map((it) => ({
+        id: it.id,
+        title: it.title,
+        kind: it.kind,
+        ...(it.fmt ? { fmt: it.fmt } : {}),
+        ...(it.year !== undefined ? { year: it.year } : {}),
+        ...(it.url ? { url: it.url } : {}),
+        ...(it.poster ? { poster: it.poster } : {}),
+        ...(it.sub ? { sub: it.sub } : {}),
+        status: it.status.st,
+        queueOrder: it.status.q,
+        addedAt: it.at,
+        addedBy: view.memberMap.get(it.by)?.name ?? it.by,
+        avgRating: it.avg !== null ? Math.round(it.avg * 10) / 10 : null,
+        ratings: Object.fromEntries(
+          Object.entries(it.ratings).map(([pub, value]) => [
+            pub,
+            { name: view.memberMap.get(pub)?.name ?? "Someone", value },
+          ]),
+        ),
+        takes: Object.fromEntries(
+          Object.entries(it.takes).map(([pub, tk]) => [
+            pub,
+            { name: view.memberMap.get(pub)?.name ?? "Someone", text: tk.text, at: tk.t },
+          ]),
+        ),
+      })),
+    ),
+  };
+  return JSON.stringify(payload, null, 2);
+}
