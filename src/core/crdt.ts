@@ -4,6 +4,7 @@ import {
   type Kind,
   type Member,
   type Meta,
+  type ProgressVal,
   type Regs,
   type Site,
   type Status,
@@ -19,7 +20,7 @@ import {
 const KINDS: Kind[] = ["movie", "show", "anime", "video", "book", "game", "other"];
 const ID = "[a-z0-9]{4,24}";
 const PUB = "[0-9a-f]{64}";
-const KEY_RE = new RegExp(`^(?:meta|[isdl]:${ID}|[rn]:${ID}:${PUB}|m:${PUB})$`);
+const KEY_RE = new RegExp(`^(?:meta|[isdlp]:${ID}|[rn]:${ID}:${PUB}|m:${PUB})$`);
 const MAX_T = 1e13;
 
 const str = (v: unknown, max: number, min = 0): string | undefined => {
@@ -91,6 +92,16 @@ function cleanSite(v: unknown): Site | null | undefined {
   return name && url ? { name, url } : undefined;
 }
 
+function cleanProgress(v: unknown): ProgressVal | null | undefined {
+  if (v === null) return null;
+  const o = obj(v);
+  if (!o || typeof o.at !== "string") return undefined;
+  const at = str(o.at, 40) ?? "";
+  const note = str(o.note, 140);
+  if (!at && !note) return undefined;
+  return note ? { at, note } : { at };
+}
+
 function cleanMember(v: unknown): Member | undefined {
   const o = obj(v);
   const name = str(o?.name, 32, 1);
@@ -119,6 +130,8 @@ export function cleanValue(key: string, v: unknown): unknown {
       return typeof v === "string" ? v.trim().slice(0, 280) : undefined;
     case "l":
       return cleanSite(v);
+    case "p":
+      return cleanProgress(v);
   }
   return undefined;
 }
@@ -191,6 +204,9 @@ export interface Item extends ItemBase {
   ratings: Record<string, number>;
   takes: Record<string, { text: string; t: number }>;
   avg: number | null;
+  progress?: ProgressVal;
+  progressBy?: string;
+  progressAt?: number;
 }
 
 export interface SiteView extends Site {
@@ -204,7 +220,7 @@ export interface MemberView extends Member {
   t: number;
 }
 
-export type ActType = "added" | "moved" | "rated" | "take" | "removed" | "site" | "renamed" | "joined";
+export type ActType = "added" | "moved" | "rated" | "take" | "progress" | "removed" | "site" | "renamed" | "joined";
 export interface Act {
   key: string;
   type: ActType;
@@ -215,6 +231,7 @@ export interface Act {
   status?: Status;
   rating?: number | null;
   text?: string;
+  progress?: ProgressVal;
 }
 
 export interface RoomView {
@@ -236,6 +253,7 @@ export function deriveView(win: Map<string, Winner>): RoomView {
   const removed = new Map<string, Winner>();
   const ratings = new Map<string, Record<string, number>>();
   const takes = new Map<string, Record<string, { text: string; t: number }>>();
+  const progresses = new Map<string, Winner>();
   const rateWins: [string, string, Winner][] = [];
   const sites: SiteView[] = [];
   const members: MemberView[] = [];
@@ -276,6 +294,9 @@ export function deriveView(win: Map<string, Winner>): RoomView {
       case "l":
         if (w.v) sites.push({ ...(w.v as Site), id, by: w.by, t: w.t });
         break;
+      case "p":
+        progresses.set(id, w);
+        break;
       case "m":
         members.push({ ...(w.v as Member), pub: id, t: w.t });
         break;
@@ -292,6 +313,8 @@ export function deriveView(win: Map<string, Winner>): RoomView {
     const status = (sw?.v as StatusVal | undefined) ?? { st: "backlog", at: base.at, q: base.at };
     const r = ratings.get(id) ?? {};
     const vals = Object.values(r);
+    const pw = progresses.get(id);
+    const prog = (pw?.v as ProgressVal | null | undefined) ?? undefined;
     const item: Item = {
       ...base,
       id,
@@ -300,6 +323,7 @@ export function deriveView(win: Map<string, Winner>): RoomView {
       ratings: r,
       takes: takes.get(id) ?? {},
       avg: vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null,
+      ...(prog ? { progress: prog, progressBy: pw!.by, progressAt: pw!.t } : {}),
     };
     items.push(item);
     byId.set(id, item);
@@ -346,6 +370,12 @@ export function deriveView(win: Map<string, Winner>): RoomView {
     for (const [who, tk] of Object.entries(m))
       if (typeof ratings.get(id)?.[who] !== "number")
         activity.push({ key: `n:${id}:${who}`, type: "take", by: who, t: tk.t, itemId: id, title, text: tk.text });
+  }
+  for (const [id, w] of progresses) {
+    const prog = w.v as ProgressVal | null;
+    const title = titleOf(id);
+    if (title && prog)
+      activity.push({ key: "p:" + id, type: "progress", by: w.by, t: w.t, itemId: id, title, progress: prog, text: prog.note });
   }
   for (const [id, w] of removed)
     if (w.v === true) activity.push({ key: "d:" + id, type: "removed", by: w.by, t: w.t, itemId: id, title: titleOf(id) });

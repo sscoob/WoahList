@@ -97,6 +97,18 @@ function actText(a: Act, view: RoomView) {
       return <>rated {title(a, view)}</>;
     case "take":
       return <>said something about {title(a, view)}</>;
+    case "progress":
+      return (
+        <>
+          updated progress on {title(a, view)}
+          {a.progress?.at && (
+            <>
+              {" "}
+              · <span class="act-prog">{a.progress.at}</span>
+            </>
+          )}
+        </>
+      );
     case "removed":
       return <>removed {a.title ? <b>{a.title}</b> : "a title"}</>;
     case "site":

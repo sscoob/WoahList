@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ArrowUpDown, ChevronDown, CircleCheck, CircleDashed, CirclePlay, Dices, ListOrdered, Plus } from "lucide-preact";
 import { openModal, toast, useApp } from "../core/store";
-import { reorderNext, setStatus } from "../core/engine";
-import { CATS, CAT_LABEL, STATUS_INFO, catOf, colorOf, type Cat, type Status } from "../core/model";
+import { reorderNext, setProgress, setStatus } from "../core/engine";
+import { CATS, CAT_LABEL, STATUS_INFO, bumpProgress, catOf, colorOf, type Cat, type Status } from "../core/model";
 import type { Item, RoomView } from "../core/crdt";
 import { sfx } from "../core/sfx";
 import { Empty, KindIcon, Poster, RatingChip, centerOf, confetti, cx, reduceMotion, tip, useFlip } from "./common";
@@ -331,6 +331,38 @@ function Card(props: {
           <span>{[item.year, CAT_LABEL[catOf(item)]].filter(Boolean).join(" · ")}</span>
         </div>
       </button>
+      {(item.progress?.at || item.status.st === "watching") && (
+        <div class="card-prog">
+          {item.progress?.at && (
+            <button
+              type="button"
+              class="card-prog-pill"
+              title={item.progress.note ? `${item.progress.at} — ${item.progress.note}` : item.progress.at}
+              onClick={() => {
+                sfx.open();
+                openModal({ type: "item", id: item.id });
+              }}
+            >
+              {item.progress.at}
+            </button>
+          )}
+          {item.status.st === "watching" && (
+            <button
+              type="button"
+              class="card-prog-bump"
+              {...tip(item.progress?.at ? `Bump to ${bumpProgress(item.progress.at, catOf(item))}` : `Start at ${bumpProgress(undefined, catOf(item))}`)}
+              onClick={(e) => {
+                e.stopPropagation();
+                sfx.tap();
+                const nextAt = bumpProgress(item.progress?.at, catOf(item));
+                setProgress(tag, item.id, { at: nextAt, ...(item.progress?.note ? { note: item.progress.note } : {}) });
+              }}
+            >
+              +1
+            </button>
+          )}
+        </div>
+      )}
       <div class="card-actions">
         {(["next", "watching", "backlog", "done"] as Status[])
           .filter((st) => st !== item.status.st)

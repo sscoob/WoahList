@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { ArrowDown, ArrowUp, ArrowUpToLine, Check, Copy, ExternalLink, Pencil, Play, Trash, X } from "lucide-preact";
 import { closeModal, toast, useApp } from "../core/store";
-import { editItem, moveInNext, moveToTop, rate, removeItem, restoreItem, setTake, setWatching } from "../core/engine";
-import { CATS, CAT_LABEL, STATUSES, STATUS_INFO, catOf, colorOf, isReading, ratingLabel, splitCat, type Cat, type Fmt, type Kind, type Status } from "../core/model";
+import { editItem, moveInNext, moveToTop, rate, removeItem, restoreItem, setProgress, setTake, setWatching } from "../core/engine";
+import { CATS, CAT_LABEL, STATUSES, STATUS_INFO, bumpProgress, catOf, colorOf, isReading, ratingLabel, splitCat, type Cat, type Fmt, type Kind, type ProgressVal, type Status } from "../core/model";
 import { safeUrl } from "../core/crdt";
 import { prettyHost, siteSearchUrl } from "../core/search";
 import { sfx } from "../core/sfx";
@@ -41,6 +41,7 @@ export function ItemSheet({ id }: { id: string }) {
     .sort((a, b) => (item.ratings[b.pub] ?? -99) - (item.ratings[a.pub] ?? -99));
   const adder = view.memberMap.get(item.by);
   const mover = view.memberMap.get(item.statusBy);
+  const progBy = item.progressBy ? view.memberMap.get(item.progressBy) : undefined;
   const sites = view.sites;
   const nextList = view.byStatus.next;
   const nextIdx = item.status.st === "next" ? nextList.findIndex((x) => x.id === item.id) : -1;
@@ -183,6 +184,17 @@ export function ItemSheet({ id }: { id: string }) {
         </div>
 
         <section class="sheet-sec">
+          <ProgressBox
+            key={item.id}
+            cat={catOf(item)}
+            initial={item.progress}
+            byName={progBy?.name}
+            atTime={item.progressAt}
+            onSave={(p) => setProgress(tag, item.id, p)}
+          />
+        </section>
+
+        <section class="sheet-sec">
           <h4>Your rating</h4>
           <RatingSlider
             value={myRating}
@@ -288,6 +300,145 @@ export function ItemSheet({ id }: { id: string }) {
 
 export function favicon(url: string) {
   return `https://www.google.com/s2/favicons?sz=64&domain=${encodeURIComponent(prettyHost(url))}`;
+}
+
+function progressHint(cat: Cat): string {
+  if (cat === "show" || cat === "anime") return "Where you are (e.g. S2 E5)";
+  if (isReading(cat)) return "Where you are (e.g. Ch. 42)";
+  if (cat === "game") return "Where you are (e.g. Part 3)";
+  return "Where you are (e.g. 00:42:15)";
+}
+
+function ProgressBox({
+  cat,
+  initial,
+  byName,
+  atTime,
+  onSave,
+}: {
+  cat: Cat;
+  initial?: ProgressVal;
+  byName?: string;
+  atTime?: number;
+  onSave: (p: ProgressVal | null) => void;
+}) {
+  const initAt = initial?.at ?? "";
+  const initNote = initial?.note ?? "";
+  const [at, setAt] = useState(initAt);
+  const [note, setNote] = useState(initNote);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const saved = useRef({ at: initAt, note: initNote });
+  const atRef = useRef(at);
+  const noteRef = useRef(note);
+  const onSaveRef = useRef(onSave);
+  atRef.current = at;
+  noteRef.current = note;
+  onSaveRef.current = onSave;
+
+  useEffect(() => {
+    if (rootRef.current?.contains(document.activeElement)) return;
+    setAt(initAt);
+    setNote(initNote);
+    saved.current = { at: initAt, note: initNote };
+  }, [initAt, initNote]);
+
+  const flush = () => {
+    const a = atRef.current.trim();
+    const n = noteRef.current.trim();
+    if (a === saved.current.at && n === saved.current.note) return;
+    saved.current = { at: a, note: n };
+    onSaveRef.current(a || n ? { at: a, ...(n ? { note: n } : {}) } : null);
+  };
+
+  // Never lose edits if the user hits Escape or closes the sheet without blurring first.
+  useEffect(() => () => flush(), []);
+
+  const nextBump = bumpProgress(at, cat);
+
+  const bump = () => {
+    const next = bumpProgress(atRef.current, cat);
+    const n = noteRef.current.trim();
+    atRef.current = next;
+    setAt(next);
+    saved.current = { at: next, note: n };
+    onSaveRef.current(n ? { at: next, note: n } : { at: next });
+    sfx.pop();
+  };
+
+  const clear = () => {
+    atRef.current = "";
+    noteRef.current = "";
+    setAt("");
+    setNote("");
+    saved.current = { at: "", note: "" };
+    onSaveRef.current(null);
+    sfx.unpop();
+  };
+
+  return (
+    <div class="prog-box" ref={rootRef}>
+      <div class="sheet-sec-head">
+        <h4>Progress</h4>
+        {initial && atTime && (
+          <span class="prog-meta">
+            {byName ?? "someone"} · {timeAgo(atTime)}
+          </span>
+        )}
+      </div>
+      <div class="prog-row">
+        <input
+          class="take-input prog-at"
+          value={at}
+          maxLength={40}
+          placeholder={progressHint(cat)}
+          aria-label="Progress position"
+          onInput={(e) => {
+            atRef.current = (e.target as HTMLInputElement).value;
+            setAt(atRef.current);
+          }}
+          onBlur={flush}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+          }}
+        />
+        <button
+          type="button"
+          class="btn btn--sm prog-bump"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={bump}
+          {...tip(at.trim() ? `Bump to ${nextBump}` : `Start at ${nextBump}`)}
+        >
+          +1
+        </button>
+        {(at.trim() || note.trim() || initial) && (
+          <button
+            type="button"
+            class="btn btn--ghost btn--sm prog-clear"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={clear}
+            {...tip("Clear progress")}
+          >
+            Clear
+          </button>
+        )}
+      </div>
+      <input
+        class="take-input prog-note"
+        value={note}
+        maxLength={140}
+        placeholder="Where we left off (optional)"
+        aria-label="Where we left off"
+        onInput={(e) => {
+          noteRef.current = (e.target as HTMLInputElement).value;
+          setNote(noteRef.current);
+        }}
+        onBlur={flush}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+        }}
+      />
+    </div>
+  );
 }
 
 function TakeInput({ initial, onSave }: { initial: string; onSave: (t: string) => void }) {

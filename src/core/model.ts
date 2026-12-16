@@ -9,6 +9,7 @@
 //   r:<id>:<pub>         -10..11 | null (rating)      only <pub>
 //   n:<id>:<pub>         string (hot take)            only <pub>
 //   l:<id>               { name, url } | null (site)  anyone
+//   p:<id>               ProgressVal | null           anyone
 //   m:<pub>              Member                       only <pub>
 
 export type Status = "next" | "watching" | "backlog" | "done";
@@ -47,6 +48,11 @@ export interface Member {
 export interface Site {
   name: string;
   url: string;
+}
+
+export interface ProgressVal {
+  at: string;
+  note?: string;
 }
 
 export interface Meta {
@@ -169,4 +175,27 @@ function mix(a: number[], b: number[], k: number) {
 
 export function fmtRating(v: number): string {
   return Number.isInteger(v) ? String(v) : v.toFixed(1);
+}
+
+function defaultProgress(cat: Cat): string {
+  if (cat === "show" || cat === "anime") return "S1 E1";
+  if (isReading(cat)) return "Ch. 1";
+  if (cat === "game") return "Part 1";
+  return "0:00";
+}
+
+/** Smartly increments the trailing number (e.g. "S2 E5" -> "S2 E6", "Ch. 42" -> "Ch. 43"), or initializes by category. */
+export function bumpProgress(cur: string | undefined, cat: Cat): string {
+  const s = cur?.trim() ?? "";
+  if (!s) return defaultProgress(cat);
+  const m = s.match(/^(.*?)(\d+)([^\d]*)$/);
+  if (!m) {
+    const next = `${s} 2`;
+    return next.length <= 40 ? next : s.slice(0, 40);
+  }
+  const [, prefix, digits, suffix] = m;
+  const raw = String(Number(digits) + 1);
+  const padded = digits.length > 1 && digits.startsWith("0") ? raw.padStart(digits.length, "0") : raw;
+  const out = `${prefix}${padded}${suffix}`;
+  return out.length <= 40 ? out : s.slice(0, 40);
 }

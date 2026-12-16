@@ -3,7 +3,7 @@ import { generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import { hex, unhex, importKey, sealJson, openJson, hash36, randomBytes } from "./crypto";
 import { decodeCode, decodeTransfer, encodeCode, encodeTransfer, newSecret, roomKeys } from "./invite";
 import { computeNextOrder, deriveView, putWinner, sanitizeRegs, cleanValue, type RoomView, type Item } from "./crdt";
-import type { ItemBase, Meta, Regs, Status, Winner, Member } from "./model";
+import type { ItemBase, Meta, ProgressVal, Regs, Status, Winner, Member } from "./model";
 import * as relay from "./relay";
 import type { Event } from "./relay";
 import { app, toast, isOnline, type Channel, type Me, type Settings, type Presence } from "./store";
@@ -1011,6 +1011,13 @@ export function rate(tag: string, id: string, v: number | null) {
 
 export function setTake(tag: string, id: string, text: string) {
   write(tag, [[`n:${id}:${myPub()}`, text]]);
+}
+
+export function setProgress(tag: string, id: string, prog: ProgressVal | null) {
+  if (!prog) return write(tag, [["p:" + id, null]]);
+  const at = prog.at.trim().slice(0, 40);
+  const note = prog.note?.trim().slice(0, 140);
+  write(tag, [["p:" + id, at || note ? { at, ...(note ? { note } : {}) } : null]]);
 }
 
 export function removeItem(tag: string, id: string) {

@@ -185,3 +185,16 @@ it("converges when two devices of one profile write the same register in the sam
   };
   expect(winner(["A", "B"])).toBe(winner(["B", "A"]));
 });
+
+it("sets, updates, and clears item progress with setProgress", async () => {
+  const tag = (await engine.createRoom("Shows", "", 0))!;
+  const id = engine.addCustom(tag, "Severance", "show", undefined, "watching");
+  engine.setProgress(tag, id, { at: "S2 E5", note: "Mid-episode" });
+  expect(engine.getRoom(tag)?.byId.get(id)?.progress).toEqual({ at: "S2 E5", note: "Mid-episode" });
+  engine.setProgress(tag, id, { at: "  ", note: "  " });
+  expect(engine.getRoom(tag)?.byId.get(id)?.progress).toBeUndefined();
+  engine.setProgress(tag, id, { at: "S2 E6" });
+  expect(engine.getRoom(tag)?.byId.get(id)?.progress).toEqual({ at: "S2 E6" });
+  engine.setProgress(tag, id, null);
+  expect(engine.getRoom(tag)?.byId.get(id)?.progress).toBeUndefined();
+});
