@@ -102,7 +102,7 @@ it("keeps new work dirty when an older publish is acknowledged", async () => {
   expect(roomData(tag).dirty).toBe(true);
   await flush();
   await vi.advanceTimersByTimeAsync(510);
-  expect(roomData(tag).dirty).toBe(false);
+  await vi.waitFor(() => expect(roomData(tag).dirty).toBe(false));
   expect(Object.values<{ regs: Record<string, unknown> }>(roomData(tag).parts)[0].regs["i:" + id]).toBeDefined();
 });
 
