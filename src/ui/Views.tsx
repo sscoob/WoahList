@@ -147,7 +147,7 @@ export function ActivityFeed({ tag, view }: { tag: string; view: RoomView }) {
               <Avatar name={m?.name ?? "?"} color={m?.color} size={36} />
               <div class="act-body">
                 <div class="act-line">
-                  <b style={{ color: colorOf(m?.color) }}>{m?.name ?? "Someone"}</b> {actText(a, view)}
+                  <b style={{ "--mc": colorOf(m?.color) }}>{m?.name ?? "Someone"}</b> {actText(a, view)}
                   <span class="act-time">{timeAgo(a.t, Math.max(now, Date.now()))}</span>
                   {canRestore && (
                     <button
@@ -214,7 +214,7 @@ export function People({ tag, view, compact = false }: { tag: string; view: Room
       <>
         <Avatar name={m.name} color={m.color} size={compact ? 32 : 40} online={isOn} />
         <div class="person-text">
-          <b style={{ color: colorOf(m.color) }}>
+          <b style={{ "--mc": colorOf(m.color) }}>
             {m.name}
             {m.pub === me?.pub && <span class="pill pill--you">you</span>}
             {isLive && <LivePill small />}

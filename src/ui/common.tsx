@@ -189,7 +189,8 @@ export function TooltipHost() {
 // ---------- confetti ----------
 export function confetti(x: number, y: number, count = 18) {
   if (reduceMotion()) return;
-  const colors = ["#ffc53d", "#ffffff", "#ffd97a", "#ff9f43"];
+  const ink = document.documentElement?.dataset?.theme === "light" ? "#111113" : "#ffffff";
+  const colors = ["#ffc53d", ink, "#ffd97a", "#ff9f43"];
   for (let i = 0; i < count; i++) {
     const p = document.createElement("i");
     p.className = "confetti";

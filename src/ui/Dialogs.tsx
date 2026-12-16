@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { Check, Copy, Download, Keyboard, KeyRound, Share, Smartphone } from "lucide-preact";
+import { Check, Copy, Download, Keyboard, KeyRound, Monitor, Moon, Share, Smartphone, Sun } from "lucide-preact";
 import { app, closeModal, toast, useApp, type Modal } from "../core/store";
+import type { ThemePref } from "../core/theme";
 import {
   codeOf,
   createRoom,
@@ -529,6 +530,38 @@ function SettingsDialog() {
             </button>
           )}
         </form>
+
+        <div class="set-row set-row--wrap">
+          <div>
+            <b>Theme</b>
+            <small>Choose dark, light, or follow your device</small>
+          </div>
+          <div class="theme-seg" role="radiogroup" aria-label="Theme">
+            {([
+              ["dark", "Dark", Moon],
+              ["light", "Light", Sun],
+              ["system", "System", Monitor],
+            ] as const satisfies readonly [ThemePref, string, typeof Moon][]).map(([value, label, Icon]) => {
+              const active = (settings.theme ?? "dark") === value;
+              return (
+                <button
+                  type="button"
+                  key={value}
+                  role="radio"
+                  aria-checked={active}
+                  class={cx("theme-opt", active && "is-on")}
+                  onClick={() => {
+                    sfx.tap();
+                    if (!active) updateSettings({ theme: value });
+                  }}
+                >
+                  <Icon size={14} />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
         <div class="set-row">
           <div>

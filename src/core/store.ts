@@ -2,6 +2,7 @@
 import { useEffect, useReducer, useRef } from "preact/hooks";
 import type { RoomView } from "./crdt";
 import type { Status } from "./model";
+import type { ThemePref } from "./theme";
 
 export type Channel = Status | "live" | "sites" | "activity" | "people";
 
@@ -22,6 +23,7 @@ export interface StreamOpts {
 export interface Settings {
   sound: boolean;
   volume: number;
+  theme?: ThemePref;
   stream?: StreamOpts;
   /** stream player volume 0..1 and mute */
   svol?: number;
@@ -133,7 +135,7 @@ const initial: AppState = {
   presence: {},
   relays: { connected: 0, total: 0 },
   online: typeof navigator === "undefined" ? true : navigator.onLine,
-  settings: { sound: true, volume: 0.6 },
+  settings: { sound: true, volume: 0.6, theme: "dark" },
   lastRead: {},
   modal: null,
   toasts: [],

@@ -5,8 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
     <title>WoahList</title>
     <meta name="description" content="A shared watchlist for you and your friends. Add anything, rate it from -10 to 11. No accounts, free forever." />
-    <meta name="theme-color" content="#0b0b0d" />
-    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#0a0a0c" />
+    <meta name="color-scheme" content="dark light" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black" />
@@ -27,10 +27,26 @@
     <style>
       html,
       body {
-        background: #0b0b0d;
+        background: #0a0a0c;
         margin: 0;
       }
+      html[data-theme="light"],
+      html[data-theme="light"] body {
+        background: #f6f6f7;
+      }
     </style>
+    <script>
+      try {
+        var s = JSON.parse(localStorage.getItem("wl:settings") || "{}");
+        var p = s && s.theme;
+        var t = p === "light" || (p === "system" && matchMedia("(prefers-color-scheme: light)").matches) ? "light" : "dark";
+        document.documentElement.dataset.theme = t;
+        var m = document.querySelector('meta[name="theme-color"]');
+        if (m) m.setAttribute("content", t === "light" ? "#f6f6f7" : "#0a0a0c");
+        var c = document.querySelector('meta[name="color-scheme"]');
+        if (c) c.setAttribute("content", t);
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="app"></div>

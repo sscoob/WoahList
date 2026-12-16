@@ -89,13 +89,13 @@ export function RatingSlider({ value, onCommit }: { value: number | null; onComm
   return (
     <div class={cx("rate", live === RATING_MAX && "is-woah", live === RATING_MIN && "is-crime", live === null && "is-empty")}>
       <div class="rate-head">
-        <div class="rate-num" ref={numRef} style={{ color }}>
+        <div class="rate-num" ref={numRef} style={{ "--rc": color }}>
           <span key={bump} class="rate-val">
             {live === null ? "?" : live}
           </span>
           <small>/10</small>
         </div>
-        <div class="rate-label" style={{ color }} key={live === null ? "none" : ratingLabel(live)}>
+        <div class="rate-label" style={{ "--rc": color }} key={live === null ? "none" : ratingLabel(live)}>
           {live === null ? "Drag or tap to rate" : ratingLabel(live)}
         </div>
         <div class="rate-controls">

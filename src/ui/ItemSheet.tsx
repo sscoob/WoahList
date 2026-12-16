@@ -223,7 +223,7 @@ export function ItemSheet({ id }: { id: string }) {
                 <div class={cx("vote", v === undefined && "is-none")} key={m.pub}>
                   <Avatar name={m.name} color={m.color} size={30} />
                   <div class="vote-text">
-                    <b style={{ color: colorOf(m.color) }}>{m.name}</b>
+                    <b style={{ "--mc": colorOf(m.color) }}>{m.name}</b>
                     {take ? <span class="vote-take">“{take}”</span> : <span class="muted">{v === undefined ? "Hasn't rated" : ratingLabel(v)}</span>}
                   </div>
                   {v !== undefined ? <RatingChip value={v} size="md" /> : <span class="rchip rchip--none">–</span>}

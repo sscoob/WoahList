@@ -9,6 +9,7 @@ import type { Event } from "./relay";
 import { app, toast, isOnline, type Channel, type Me, type Settings, type Presence } from "./store";
 import { sameWork, type Result } from "./search";
 import { sfx } from "./sfx";
+import { applyTheme, watchSystemTheme } from "./theme";
 
 // ---------- persistence ----------
 const LS = {
@@ -582,9 +583,14 @@ export function setWatching(title: string | null) {
 }
 
 // ---------- boot ----------
+let unwatchTheme: (() => void) | null = null;
+
 export async function boot() {
   const settings = load<Partial<Settings>>(LS.settings);
   if (settings) app.set((s) => ({ settings: { ...s.settings, ...settings } }));
+  applyTheme(app.get().settings.theme ?? "dark");
+  unwatchTheme?.();
+  unwatchTheme = watchSystemTheme(() => app.get().settings.theme ?? "dark");
   app.set({ lastRead: load<Record<string, number>>(LS.read) ?? {} });
 
   const storedMe = load<Me>(LS.me);
@@ -665,7 +671,10 @@ export async function boot() {
       }
     } else if (e.key === LS.settings) {
       const settings = load<Partial<Settings>>(LS.settings);
-      if (settings) app.set((s) => ({ settings: { ...s.settings, ...settings } }));
+      if (settings) {
+        app.set((s) => ({ settings: { ...s.settings, ...settings } }));
+        applyTheme(app.get().settings.theme ?? "dark");
+      }
     } else if (e.key === LS.read) {
       const read = load<Record<string, number>>(LS.read);
       if (read) app.set({ lastRead: read });
@@ -1024,6 +1033,7 @@ export function removeSite(tag: string, id: string) {
 // ---------- settings ----------
 export function updateSettings(patch: Partial<Settings>) {
   app.set((s) => ({ settings: { ...s.settings, ...patch } }));
+  if ("theme" in patch) applyTheme(app.get().settings.theme ?? "dark");
   save(LS.settings, app.get().settings);
 }
 
