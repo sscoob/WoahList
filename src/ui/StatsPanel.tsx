@@ -1,0 +1,232 @@
+import { useMemo } from "preact/hooks";
+import { Award, Flame, Scale, Sparkles, Trophy, Zap } from "lucide-preact";
+import type { RoomView } from "../core/crdt";
+import { catOf, colorOf, fmtRating } from "../core/model";
+import { sfx } from "../core/sfx";
+import { computeRoomStats, type MemberStat } from "../core/stats";
+import { openModal, useApp } from "../core/store";
+import { Avatar, Empty, KindIcon, RatingChip, cx } from "./common";
+
+export function StatsPanel({ view }: { view: RoomView }) {
+  const myPub = useApp((s) => s.me?.pub);
+  const stats = useMemo(() => computeRoomStats(view, myPub), [view, myPub]);
+
+  if (stats.totalRatings < 2) {
+    return (
+      <Empty
+        title="Not enough ratings yet"
+        text="Rate at least 2 titles to see taste matches, awards, and top picks."
+        face="sleepy"
+      />
+    );
+  }
+
+  const openItem = (id: string) => {
+    sfx.open();
+    openModal({ type: "item", id });
+  };
+
+  const awards: { key: string; label: string; detail: string; stat: MemberStat; icon: typeof Trophy }[] = [];
+  if (stats.awards.hypeMachine) {
+    awards.push({
+      key: "hype",
+      label: "Hype machine",
+      detail: `${fmtRating(Math.round(stats.awards.hypeMachine.avg * 10) / 10)} avg`,
+      stat: stats.awards.hypeMachine,
+      icon: Flame,
+    });
+  }
+  if (stats.awards.toughestCritic) {
+    awards.push({
+      key: "critic",
+      label: "Toughest critic",
+      detail: `${fmtRating(Math.round(stats.awards.toughestCritic.avg * 10) / 10)} avg`,
+      stat: stats.awards.toughestCritic,
+      icon: Scale,
+    });
+  }
+  if (stats.awards.mostElevens) {
+    const n = stats.awards.mostElevens.elevens;
+    awards.push({
+      key: "woah",
+      label: "Biggest WOAH fan",
+      detail: `${n} ${n === 1 ? "eleven" : "elevens"}`,
+      stat: stats.awards.mostElevens,
+      icon: Sparkles,
+    });
+  }
+  if (stats.awards.mostActive) {
+    awards.push({
+      key: "active",
+      label: "Most active",
+      detail: `${stats.awards.mostActive.count} rated`,
+      stat: stats.awards.mostActive,
+      icon: Zap,
+    });
+  }
+
+  const topCats = stats.categoryCounts.slice(0, 5);
+  const maxCat = topCats[0]?.count ?? 1;
+
+  return (
+    <div class="stats-panel">
+      <div class="stats-overview" style={{ "--i": 0 }}>
+        <div class="stat-tile">
+          <b>{stats.totalItems}</b>
+          <span>{stats.totalItems === 1 ? "Title" : "Titles"}</span>
+        </div>
+        <div class="stat-tile">
+          <b>{stats.finishedCount}</b>
+          <span>Finished</span>
+        </div>
+        <div class="stat-tile">
+          <b>{stats.totalRatings}</b>
+          <span>Ratings</span>
+        </div>
+        <div class="stat-tile stat-tile--accent">
+          <b>{stats.groupAvg !== null ? fmtRating(Math.round(stats.groupAvg * 10) / 10) : "—"}</b>
+          <span>Crew avg</span>
+        </div>
+      </div>
+
+      {stats.tasteMatches.length > 0 && (
+        <section class="stats-card" style={{ "--i": 1 }}>
+          <div class="stats-head">
+            <h3>Taste match</h3>
+            <span class="muted small">2+ shared ratings</span>
+          </div>
+          <div class="match-list">
+            {stats.tasteMatches.map((m) => {
+              const mine = !!myPub && (m.a.pub === myPub || m.b.pub === myPub);
+              return (
+                <div key={`${m.a.pub}:${m.b.pub}`} class={cx("match-row", mine && "is-mine")}>
+                  <div class="match-top">
+                    <div class="match-who">
+                      <span class="match-avatars">
+                        <Avatar name={m.a.name} color={m.a.color} size={24} />
+                        <Avatar name={m.b.name} color={m.b.color} size={24} />
+                      </span>
+                      <span class="match-names">
+                        <b style={{ color: colorOf(m.a.color) }}>{m.a.pub === myPub ? "You" : m.a.name}</b>
+                        <span class="muted"> & </span>
+                        <b style={{ color: colorOf(m.b.color) }}>{m.b.pub === myPub ? "You" : m.b.name}</b>
+                      </span>
+                    </div>
+                    <span class="match-score">
+                      <small class="muted">{m.shared} shared</small>
+                      <b>{m.pct}%</b>
+                    </span>
+                  </div>
+                  <div class="stats-bar">
+                    <div class="stats-bar-fill" style={{ width: `${m.pct}%` }} />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {awards.length > 0 && (
+        <section class="stats-card" style={{ "--i": 2 }}>
+          <div class="stats-head">
+            <h3>Crew awards</h3>
+            <Award size={15} class="muted" />
+          </div>
+          <div class="award-grid">
+            {awards.map((a) => {
+              const Icon = a.icon;
+              return (
+                <div key={a.key} class="award-chip">
+                  <span class="award-icon">
+                    <Icon size={15} />
+                  </span>
+                  <Avatar name={a.stat.member.name} color={a.stat.member.color} size={28} />
+                  <div class="award-text">
+                    <small>{a.label}</small>
+                    <b style={{ color: colorOf(a.stat.member.color) }}>
+                      {a.stat.member.pub === myPub ? "You" : a.stat.member.name}
+                    </b>
+                    <span>{a.detail}</span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {stats.hallOfFame.length > 0 && (
+        <section class="stats-card" style={{ "--i": 3 }}>
+          <div class="stats-head">
+            <h3>Hall of fame</h3>
+            <Trophy size={15} class="stats-amber" />
+          </div>
+          <div class="stats-items">
+            {stats.hallOfFame.map((item, idx) => (
+              <button key={item.id} class="stats-item" onClick={() => openItem(item.id)}>
+                <span class={cx("stats-rank", idx === 0 && "is-top")}>#{idx + 1}</span>
+                <span class="stats-item-main">
+                  <b>{item.title}</b>
+                  <small>
+                    <KindIcon kind={catOf(item)} size={12} />
+                    <span>{item.year ?? ""}</span>
+                  </small>
+                </span>
+                <RatingChip value={item.avg} count={Object.keys(item.ratings).length} size="sm" />
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {stats.mostControversial && (
+        <section class="stats-card" style={{ "--i": 4 }}>
+          <div class="stats-head">
+            <h3>Most divisive</h3>
+            <span class="stats-spread">{stats.mostControversial.spread} pt spread</span>
+          </div>
+          <button class="stats-item" onClick={() => openItem(stats.mostControversial!.item.id)}>
+            <span class="stats-item-main">
+              <b>{stats.mostControversial.item.title}</b>
+              <small>
+                <KindIcon kind={catOf(stats.mostControversial.item)} size={12} />
+                <span>
+                  Rated from {fmtRating(stats.mostControversial.min)} to {fmtRating(stats.mostControversial.max)}
+                </span>
+              </small>
+            </span>
+            <RatingChip
+              value={stats.mostControversial.item.avg}
+              count={Object.keys(stats.mostControversial.item.ratings).length}
+              size="sm"
+            />
+          </button>
+        </section>
+      )}
+
+      {topCats.length > 0 && (
+        <section class="stats-card" style={{ "--i": 5 }}>
+          <div class="stats-head">
+            <h3>What you watch</h3>
+            <span class="muted small">{stats.totalItems} total</span>
+          </div>
+          <div class="cat-bars">
+            {topCats.map((c) => (
+              <div key={c.cat} class="cat-row">
+                <span class="cat-label">
+                  <KindIcon kind={c.cat} size={13} />
+                  <span>{c.label}</span>
+                </span>
+                <div class="stats-bar">
+                  <div class="stats-bar-fill" style={{ width: `${Math.round((c.count / maxCat) * 100)}%` }} />
+                </div>
+                <span class="cat-count">{c.count}</span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}

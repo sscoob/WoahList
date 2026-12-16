@@ -1,0 +1,215 @@
+// Pure crew statistics and taste match calculation from a derived RoomView.
+import { CATS, CAT_LABEL, catOf, type Cat } from "./model";
+import type { Item, MemberView, RoomView } from "./crdt";
+
+export interface CategoryCount {
+  cat: Cat;
+  label: string;
+  count: number;
+}
+
+export interface MemberStat {
+  member: MemberView;
+  count: number;
+  avg: number;
+  elevens: number;
+}
+
+export interface RoomAwards {
+  toughestCritic: MemberStat | null;
+  hypeMachine: MemberStat | null;
+  mostElevens: MemberStat | null;
+  mostActive: MemberStat | null;
+}
+
+export interface TasteMatch {
+  a: MemberView;
+  b: MemberView;
+  pct: number;
+  shared: number;
+}
+
+export interface ControversialItem {
+  item: Item;
+  spread: number;
+  min: number;
+  max: number;
+}
+
+export interface RoomStats {
+  totalItems: number;
+  finishedCount: number;
+  totalRatings: number;
+  groupAvg: number | null;
+  categoryCounts: CategoryCount[];
+  awards: RoomAwards;
+  tasteMatches: TasteMatch[];
+  mostControversial: ControversialItem | null;
+  hallOfFame: Item[];
+}
+
+const MIN_RATINGS_FOR_AWARD = 2;
+const MIN_SHARED_FOR_MATCH = 2;
+const MIN_CONTROVERSY_SPREAD = 3;
+// Max diff on the -10..11 scale is 21, but 12 pts average disagreement already means ~0% taste match.
+const MATCH_DIFF_SCALE = 12;
+
+export function computeRoomStats(view: RoomView, myPub?: string): RoomStats {
+  const totalItems = view.items.length;
+  const finishedCount = view.byStatus.done.length;
+
+  let totalRatings = 0;
+  let ratingSum = 0;
+  const catMap = new Map<Cat, number>();
+
+  for (const item of view.items) {
+    const cat = catOf(item);
+    catMap.set(cat, (catMap.get(cat) ?? 0) + 1);
+    for (const val of Object.values(item.ratings)) {
+      totalRatings++;
+      ratingSum += val;
+    }
+  }
+
+  const groupAvg = totalRatings > 0 ? ratingSum / totalRatings : null;
+
+  const categoryCounts: CategoryCount[] = [...catMap.entries()]
+    .map(([cat, count]) => ({ cat, label: CAT_LABEL[cat], count }))
+    .sort((a, b) => b.count - a.count || CATS.indexOf(a.cat) - CATS.indexOf(b.cat));
+
+  const activeMembers = view.members.filter((m) => !m.left);
+
+  // Per-member rating stats (active members only).
+  const memberStats: MemberStat[] = [];
+  for (const member of activeMembers) {
+    let count = 0;
+    let sum = 0;
+    let elevens = 0;
+    for (const item of view.items) {
+      const r = item.ratings[member.pub];
+      if (r !== undefined) {
+        count++;
+        sum += r;
+        if (r === 11) elevens++;
+      }
+    }
+    if (count >= MIN_RATINGS_FOR_AWARD) {
+      memberStats.push({ member, count, avg: sum / count, elevens });
+    }
+  }
+
+  let toughestCritic: MemberStat | null = null;
+  let hypeMachine: MemberStat | null = null;
+  let mostElevens: MemberStat | null = null;
+  let mostActive: MemberStat | null = null;
+
+  if (memberStats.length > 0) {
+    const byLowest = [...memberStats].sort(
+      (a, b) => a.avg - b.avg || b.count - a.count || a.member.pub.localeCompare(b.member.pub),
+    );
+    const byHighest = [...memberStats].sort(
+      (a, b) => b.avg - a.avg || b.count - a.count || a.member.pub.localeCompare(b.member.pub),
+    );
+    if (memberStats.length >= 2 && byLowest[0].avg < byHighest[0].avg) {
+      toughestCritic = byLowest[0];
+      hypeMachine = byHighest[0];
+    }
+
+    const withElevens = memberStats
+      .filter((s) => s.elevens >= 1)
+      .sort((a, b) => b.elevens - a.elevens || b.avg - a.avg || b.count - a.count || a.member.pub.localeCompare(b.member.pub));
+    if (withElevens.length > 0) mostElevens = withElevens[0];
+
+    const byActive = [...memberStats].sort(
+      (a, b) => b.count - a.count || b.avg - a.avg || a.member.pub.localeCompare(b.member.pub),
+    );
+    mostActive = byActive[0];
+  }
+
+  // Pairwise taste matches for active members sharing >= 2 rated items.
+  const tasteMatches: TasteMatch[] = [];
+  for (let i = 0; i < activeMembers.length; i++) {
+    for (let j = i + 1; j < activeMembers.length; j++) {
+      let a = activeMembers[i];
+      let b = activeMembers[j];
+      if (myPub && b.pub === myPub) {
+        [a, b] = [b, a];
+      }
+      let shared = 0;
+      let diffSum = 0;
+      for (const item of view.items) {
+        const ra = item.ratings[a.pub];
+        const rb = item.ratings[b.pub];
+        if (ra !== undefined && rb !== undefined) {
+          shared++;
+          diffSum += Math.abs(ra - rb);
+        }
+      }
+      if (shared >= MIN_SHARED_FOR_MATCH) {
+        const meanAbsDiff = diffSum / shared;
+        const pct = Math.round(Math.max(0, 100 - (meanAbsDiff / MATCH_DIFF_SCALE) * 100));
+        tasteMatches.push({ a, b, pct, shared });
+      }
+    }
+  }
+  tasteMatches.sort(
+    (x, y) => y.pct - x.pct || y.shared - x.shared || x.a.name.localeCompare(y.a.name) || x.b.name.localeCompare(y.b.name),
+  );
+
+  // Most controversial: largest rating spread (>= 3) among items with >= 2 ratings.
+  let mostControversial: ControversialItem | null = null;
+  let bestControversialCount = 0;
+  for (const item of view.items) {
+    const vals = Object.values(item.ratings);
+    if (vals.length < 2) continue;
+    let min = Infinity;
+    let max = -Infinity;
+    for (const v of vals) {
+      if (v < min) min = v;
+      if (v > max) max = v;
+    }
+    const spread = max - min;
+    if (spread < MIN_CONTROVERSY_SPREAD) continue;
+    if (
+      !mostControversial ||
+      spread > mostControversial.spread ||
+      (spread === mostControversial.spread &&
+        (vals.length > bestControversialCount ||
+          (vals.length === bestControversialCount &&
+            (item.at > mostControversial.item.at ||
+              (item.at === mostControversial.item.at && item.id.localeCompare(mostControversial.item.id) < 0)))))
+    ) {
+      mostControversial = { item, spread, min, max };
+      bestControversialCount = vals.length;
+    }
+  }
+
+  // Hall of fame: top 3 highest-rated items, tie-broken by more ratings then newest.
+  const hallOfFame = view.items
+    .filter((item) => item.avg !== null && Object.keys(item.ratings).length >= 1)
+    .sort((a, b) => {
+      const avgDiff = (b.avg ?? -Infinity) - (a.avg ?? -Infinity);
+      if (avgDiff !== 0) return avgDiff;
+      const countDiff = Object.keys(b.ratings).length - Object.keys(a.ratings).length;
+      if (countDiff !== 0) return countDiff;
+      return b.at - a.at || a.id.localeCompare(b.id);
+    })
+    .slice(0, 3);
+
+  return {
+    totalItems,
+    finishedCount,
+    totalRatings,
+    groupAvg,
+    categoryCounts,
+    awards: {
+      toughestCritic,
+      hypeMachine,
+      mostElevens,
+      mostActive,
+    },
+    tasteMatches,
+    mostControversial,
+    hallOfFame,
+  };
+}

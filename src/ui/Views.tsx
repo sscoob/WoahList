@@ -1,4 +1,4 @@
-import { useRef } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 import { Pencil, Plus, RotateCcw, UserPlus } from "lucide-preact";
 import { isOnline, openModal, toast, useApp } from "../core/store";
 import { go, restoreItem, saveSite } from "../core/engine";
@@ -7,9 +7,10 @@ import { STATUS_INFO, colorOf, ratingLabel } from "../core/model";
 import type { Act, RoomView, MemberView } from "../core/crdt";
 import { prettyHost } from "../core/search";
 import { sfx } from "../core/sfx";
-import { Avatar, Empty, RatingChip, cx, timeAgo, tip, useFlip } from "./common";
+import { Avatar, Empty, RatingChip, cx, timeAgo, tip, useActiveRect, useFlip } from "./common";
 import { favicon } from "./ItemSheet";
 import { LivePill } from "./Stream";
+import { StatsPanel } from "./StatsPanel";
 
 // ---------------- Sites ----------------
 const PRESETS = [
@@ -192,6 +193,9 @@ export function ActivityFeed({ tag, view }: { tag: string; view: RoomView }) {
 
 // ---------------- People ----------------
 export function People({ tag, view, compact = false }: { tag: string; view: RoomView; compact?: boolean }) {
+  const [tab, setTab] = useState<"members" | "stats">("members");
+  const segRef = useRef<HTMLDivElement>(null);
+  const seg = useActiveRect(segRef, ".seg-btn.is-active", [tab, compact]);
   const presence = useApp((s) => s.presence[tag]);
   const me = useApp((s) => s.me);
   const now = useApp((s) => s.tick);
@@ -259,18 +263,55 @@ export function People({ tag, view, compact = false }: { tag: string; view: Room
   return (
     <div class={cx("people", compact && "people--compact")}>
       {!compact && (
-        <button class="invite-banner" onClick={() => openModal({ type: "invite" })}>
-          <UserPlus size={22} />
-          <span>
-            <b>Invite friends</b>
-            <small>Anyone with the link can join and rate. No accounts.</small>
-          </span>
-        </button>
+        <div class="seg people-seg" ref={segRef} role="tablist" aria-label="People view">
+          {seg && <span class="seg-glider" style={{ transform: `translateX(${seg.left}px)`, width: `${seg.width}px` }} />}
+          <button
+            role="tab"
+            aria-selected={tab === "members"}
+            class={cx("seg-btn", tab === "members" && "is-active")}
+            onClick={() => {
+              if (tab !== "members") {
+                sfx.tap();
+                setTab("members");
+              }
+            }}
+          >
+            Members
+          </button>
+          <button
+            role="tab"
+            aria-selected={tab === "stats"}
+            class={cx("seg-btn", tab === "stats" && "is-active")}
+            onClick={() => {
+              if (tab !== "stats") {
+                sfx.tap();
+                setTab("stats");
+              }
+            }}
+          >
+            Crew stats
+          </button>
+        </div>
       )}
-      <div class="side-cat">Online — {online.length}</div>
-      {online.map((m) => row(m, true))}
-      {offline.length > 0 && <div class="side-cat">Offline — {offline.length}</div>}
-      {offline.map((m) => row(m, false))}
+      {!compact && tab === "stats" ? (
+        <StatsPanel view={view} />
+      ) : (
+        <>
+          {!compact && (
+            <button class="invite-banner" onClick={() => openModal({ type: "invite" })}>
+              <UserPlus size={22} />
+              <span>
+                <b>Invite friends</b>
+                <small>Anyone with the link can join and rate. No accounts.</small>
+              </span>
+            </button>
+          )}
+          <div class="side-cat">Online — {online.length}</div>
+          {online.map((m) => row(m, true))}
+          {offline.length > 0 && <div class="side-cat">Offline — {offline.length}</div>}
+          {offline.map((m) => row(m, false))}
+        </>
+      )}
     </div>
   );
 }
