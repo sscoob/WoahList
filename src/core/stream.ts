@@ -5,16 +5,85 @@
 // Viewer:   sends "join" -> gets "offer" -> sends "answer" -> video flows directly.
 // Messages: { k: "join" | "offer" | "answer" | "ice" | "bye" | "full", sid, vid, sdp?, c? }
 //   sid = the stream's session id, vid = the viewer's session id. Only the matching session acts.
-import { app, isOnline, toast, type StreamOpts, type StreamState, type ViewState } from "./store";
+import { app, isOnline, toast, type StreamBurst, type StreamMsg, type StreamOpts, type StreamState, type ViewState } from "./store";
 import { go, onSignal, sendPresenceNow, sendSignal, SID_RE, updateSettings } from "./engine";
 import { hex, randomBytes } from "./crypto";
 import { sfx } from "./sfx";
 import { FRAME_RATES, RESOLUTIONS, resLabel, startKbpsFor, targetBitrate, tuneAnswer } from "./quality";
 
 export { FRAME_RATES, RESOLUTIONS, resLabel, targetBitrate };
+export type { StreamBurst, StreamMsg };
 
 export const DEFAULT_OPTS: StreamOpts = { res: "1080", fps: 60, audio: true, mode: "motion" };
 export const MAX_VIEWERS = 8;
+export const STREAM_EMOJIS = ["🔥", "😂", "😮", "👏", "❤️", "💀"] as const;
+export type StreamEmoji = (typeof STREAM_EMOJIS)[number];
+const EMOJI_SET = new Set<string>(STREAM_EMOJIS);
+const MAX_CHAT_TEXT = 200;
+const BURST_TTL = 2400;
+
+export type ChatPacket =
+  | { k: "chat"; text: string; id?: string; by?: string; name?: string; color?: number; t?: number }
+  | { k: "react"; emoji: StreamEmoji; id?: string; by?: string; x?: number; t?: number };
+
+function cleanChatText(raw: string): string {
+  const trimmed = raw.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+  if (!trimmed) return "";
+  let out = trimmed.slice(0, MAX_CHAT_TEXT);
+  // Avoid splitting a trailing UTF-16 surrogate pair.
+  const last = out.charCodeAt(out.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) out = out.slice(0, -1);
+  return out.trimEnd();
+}
+
+export function trimStreamMsgs(list: StreamMsg[], max = 60): StreamMsg[] {
+  if (max <= 0) return [];
+  return list.slice(-max);
+}
+
+export function parseChatPacket(raw: string): ChatPacket | null {
+  if (typeof raw !== "string" || !raw || raw.length > 8192) return null;
+  let data: unknown;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+  const o = data as Record<string, unknown>;
+  const id = typeof o.id === "string" && o.id.length > 0 && o.id.length <= 64 ? o.id : undefined;
+  const by = typeof o.by === "string" && o.by.length > 0 && o.by.length <= 128 ? o.by : undefined;
+  const t = typeof o.t === "number" && Number.isFinite(o.t) ? o.t : undefined;
+  if (o.k === "chat") {
+    if (typeof o.text !== "string") return null;
+    const text = cleanChatText(o.text);
+    if (!text) return null;
+    const name = typeof o.name === "string" ? o.name.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 48) || undefined : undefined;
+    const color = typeof o.color === "number" && Number.isFinite(o.color) ? o.color : undefined;
+    return {
+      k: "chat",
+      text,
+      ...(id ? { id } : {}),
+      ...(by ? { by } : {}),
+      ...(name ? { name } : {}),
+      ...(color !== undefined ? { color } : {}),
+      ...(t !== undefined ? { t } : {}),
+    };
+  }
+  if (o.k === "react") {
+    if (typeof o.emoji !== "string" || !EMOJI_SET.has(o.emoji)) return null;
+    const x = typeof o.x === "number" && Number.isFinite(o.x) ? Math.max(8, Math.min(92, Math.round(o.x))) : undefined;
+    return {
+      k: "react",
+      emoji: o.emoji as StreamEmoji,
+      ...(id ? { id } : {}),
+      ...(by ? { by } : {}),
+      ...(x !== undefined ? { x } : {}),
+      ...(t !== undefined ? { t } : {}),
+    };
+  }
+  return null;
+}
 
 const ICE: RTCIceServer[] = [{ urls: ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"] }];
 
@@ -107,6 +176,11 @@ function flushQueued(link: Link) {
 function closeLink(link: Link) {
   clearTimeout(link.lateTimer);
   try {
+    (link as Peer).dc?.close();
+  } catch {
+    /* already closed */
+  }
+  try {
     link.pc.close();
   } catch {
     /* already closed */
@@ -169,8 +243,61 @@ interface Peer extends Link {
   offer?: string;
   connected: boolean;
   dropTimer?: ReturnType<typeof setTimeout>;
+  dc?: RTCDataChannel;
 }
 const peers = new Map<string, Peer>();
+let burstTimer: ReturnType<typeof setTimeout> | undefined;
+
+const randomBurstX = () => 12 + Math.round(Math.random() * 76);
+
+function clearStreamLive() {
+  clearTimeout(burstTimer);
+  burstTimer = undefined;
+  if (app.get().streamChat.length || app.get().streamBursts.length) {
+    app.set({ streamChat: [], streamBursts: [] });
+  }
+}
+
+function scheduleBurstSweep() {
+  clearTimeout(burstTimer);
+  burstTimer = undefined;
+  const list = app.get().streamBursts;
+  if (!list.length) return;
+  const now = Date.now();
+  const oldest = list.reduce((min, b) => Math.min(min, b.t), list[0].t);
+  const wait = Math.max(50, oldest + BURST_TTL - now);
+  burstTimer = setTimeout(() => {
+    burstTimer = undefined;
+    const cutoff = Date.now() - BURST_TTL;
+    const next = app.get().streamBursts.filter((b) => b.t > cutoff);
+    app.set({ streamBursts: next });
+    if (next.length) scheduleBurstSweep();
+  }, wait);
+}
+
+function pushChatMsg(msg: StreamMsg, sound: boolean) {
+  app.set((s) => ({ streamChat: trimStreamMsgs([...s.streamChat, msg]) }));
+  const s = app.get();
+  const streamMuted = !!s.viewing && (!!s.settings.smute || s.settings.svol === 0);
+  if (sound && msg.by !== s.me?.pub && !streamMuted) sfx.tap();
+}
+
+function pushBurst(burst: StreamBurst) {
+  const cutoff = Date.now() - BURST_TTL;
+  app.set((s) => ({ streamBursts: [...s.streamBursts.filter((b) => b.t > cutoff), burst].slice(-24) }));
+  scheduleBurstSweep();
+}
+
+function fanOut(payload: string, except?: Peer) {
+  for (const peer of peers.values()) {
+    if (peer === except || peer.dc?.readyState !== "open") continue;
+    try {
+      peer.dc.send(payload);
+    } catch {
+      /* channel closing */
+    }
+  }
+}
 
 export const localMedia = () => media;
 
@@ -219,6 +346,7 @@ export async function startStream(tag: string, opts: StreamOpts, signal?: AbortS
     return false;
   }
   if (app.get().stream) stopStream(true);
+  clearStreamLive();
   media = m;
   for (const a of m.getAudioTracks()) a.contentHint = "music";
   // The browser's own "Stop sharing" button ends the track.
@@ -244,6 +372,7 @@ export function stopStream(silent = false) {
   peers.clear();
   media?.getTracks().forEach((t) => t.stop());
   media = null;
+  clearStreamLive();
   app.set({ stream: null });
   if (!silent) sfx.unlive();
   sendPresenceNow();
@@ -345,6 +474,40 @@ async function onJoin(tag: string, from: string, sid: string, vid: string) {
   p.dropTimer = setTimeout(() => !p.connected && dropPeer(p), 30_000);
 
   try {
+    const dc = pc.createDataChannel?.("chat", { ordered: true });
+    if (dc) {
+      p.dc = dc;
+      dc.addEventListener("message", (e) => {
+        if (peers.get(vid) !== p || typeof e.data !== "string") return;
+        const pkt = parseChatPacket(e.data);
+        if (!pkt) return;
+        const cur = app.get().stream;
+        if (!cur || cur.tag !== tag || cur.sid !== sid) return;
+        const member = app.get().views[cur.tag]?.memberMap.get(p.pub);
+        if (pkt.k === "chat") {
+          const msg: StreamMsg = {
+            id: rid(),
+            by: p.pub,
+            name: member?.name ?? pkt.name ?? "Someone",
+            color: member?.color ?? pkt.color ?? 0,
+            text: pkt.text,
+            t: Date.now(),
+          };
+          pushChatMsg(msg, true);
+          fanOut(JSON.stringify({ k: "chat", ...msg }), p);
+        } else {
+          const burst: StreamBurst = {
+            id: rid(),
+            by: p.pub,
+            emoji: pkt.emoji,
+            x: pkt.x ?? randomBurstX(),
+            t: Date.now(),
+          };
+          pushBurst(burst);
+          fanOut(JSON.stringify({ k: "react", ...burst }), p);
+        }
+      });
+    }
     for (const t of media.getTracks()) {
       const tr = pc.addTransceiver(t, { direction: "sendonly", streams: [media] });
       if (t.kind === "video") await preferCodec(tr);
@@ -383,6 +546,7 @@ async function onAnswer(tag: string, from: string, sid: string, vid: string, sdp
 // Watching (someone else's screen)
 // ======================================================================
 let watchLink: Link | null = null;
+let watchChat: RTCDataChannel | null = null;
 let remote: MediaStream | null = null;
 let answerSdp: string | null = null;
 let joinTimer: ReturnType<typeof setInterval> | undefined;
@@ -400,6 +564,12 @@ function stopWatchLink() {
   clearInterval(joinTimer);
   clearTimeout(giveUpTimer);
   clearTimeout(reconnectTimer);
+  try {
+    watchChat?.close();
+  } catch {
+    /* already closed */
+  }
+  watchChat = null;
   if (watchLink) closeLink(watchLink);
   watchLink = null;
   answerSdp = null;
@@ -413,6 +583,7 @@ export function watch(tag: string, pub: string) {
   if (!live || !canWatch()) return;
   const cur = app.get().viewing;
   if (cur) leaveWatch(true);
+  clearStreamLive();
   const vid = rid();
   const sid = live.sid;
   const link = newLink((c) => void sendSignal(tag, { k: "ice", sid, vid, c }));
@@ -423,6 +594,47 @@ export function watch(tag: string, pub: string) {
     if (watchLink !== link) return;
     stream.addTrack(e.track);
     setView({ rev: (app.get().viewing?.rev ?? 0) + 1 });
+  });
+  link.pc.addEventListener("datachannel", (e) => {
+    if (watchLink !== link || e.channel.label !== "chat") return;
+    const ch = e.channel;
+    watchChat = ch;
+    if (ch.readyState === "open") setView({ chatReady: true });
+    ch.addEventListener("open", () => {
+      if (watchLink === link && watchChat === ch) setView({ chatReady: true });
+    });
+    ch.addEventListener("close", () => {
+      if (watchChat === ch) setView({ chatReady: false });
+    });
+    ch.addEventListener("message", (ev) => {
+      if (watchLink !== link || typeof ev.data !== "string") return;
+      const pkt = parseChatPacket(ev.data);
+      if (!pkt) return;
+      const v = app.get().viewing;
+      if (!v || v.sid !== sid) return;
+      const by = pkt.by ?? v.pub;
+      const member = app.get().views[v.tag]?.memberMap.get(by);
+      if (pkt.k === "chat") {
+        const msg: StreamMsg = {
+          id: pkt.id ?? rid(),
+          by,
+          name: member?.name ?? pkt.name ?? "Someone",
+          color: member?.color ?? pkt.color ?? 0,
+          text: pkt.text,
+          t: pkt.t ?? Date.now(),
+        };
+        pushChatMsg(msg, true);
+      } else {
+        const burst: StreamBurst = {
+          id: pkt.id ?? rid(),
+          by,
+          emoji: pkt.emoji,
+          x: pkt.x ?? randomBurstX(),
+          t: pkt.t ?? Date.now(),
+        };
+        pushBurst(burst);
+      }
+    });
   });
   link.pc.addEventListener("connectionstatechange", () => {
     if (watchLink !== link) return;
@@ -482,6 +694,7 @@ export function leaveWatch(silent = false) {
   if (typeof document !== "undefined" && document.pictureInPictureElement) void document.exitPictureInPicture().catch(() => {});
   if (watchLink) void sendSignal(v.tag, { k: "bye", sid: v.sid, vid: v.vid });
   stopWatchLink();
+  clearStreamLive();
   app.set({ viewing: null });
   if (!silent) sfx.close();
   sendPresenceNow();
@@ -698,6 +911,60 @@ export async function streamerStats(): Promise<Stats | null> {
   const first = { ...all[0] };
   first.limit = all.find((s) => s.limit === "bandwidth")?.limit ?? all.find((s) => s.limit)?.limit;
   return first;
+}
+
+/** Sends an ephemeral chat message in the active stream (host or viewer). */
+export function sendStreamChat(text: string): boolean {
+  const clean = cleanChatText(text);
+  if (!clean) return false;
+  const s = app.get();
+  const me = s.me;
+  if (!me) return false;
+  const msg: StreamMsg = { id: rid(), by: me.pub, name: me.name, color: me.color, text: clean, t: Date.now() };
+  const viewingHere = !!s.viewing && (!s.stream || s.active === s.viewing.tag);
+  if (viewingHere && s.viewing) {
+    if (watchChat?.readyState !== "open") return false;
+    try {
+      watchChat.send(JSON.stringify({ k: "chat", text: clean }));
+    } catch {
+      return false;
+    }
+    pushChatMsg(msg, false);
+    return true;
+  }
+  if (s.stream) {
+    pushChatMsg(msg, false);
+    fanOut(JSON.stringify({ k: "chat", ...msg }));
+    return true;
+  }
+  return false;
+}
+
+/** Sends a floating emoji reaction on the active stream (host or viewer). */
+export function sendStreamReact(emoji: string): boolean {
+  if (!EMOJI_SET.has(emoji)) return false;
+  const s = app.get();
+  const me = s.me;
+  if (!me) return false;
+  const x = randomBurstX();
+  const burst: StreamBurst = { id: rid(), by: me.pub, emoji, x, t: Date.now() };
+  const viewingHere = !!s.viewing && (!s.stream || s.active === s.viewing.tag);
+  if (viewingHere && s.viewing) {
+    if (watchChat?.readyState !== "open") return false;
+    try {
+      watchChat.send(JSON.stringify({ k: "react", emoji, x }));
+    } catch {
+      return false;
+    }
+    pushBurst(burst);
+    return true;
+  }
+  if (s.stream) {
+    pushBurst(burst);
+    fanOut(JSON.stringify({ k: "react", ...burst }));
+    return true;
+  }
+  return false;
 }
 
 /** Debug handle for tests. */

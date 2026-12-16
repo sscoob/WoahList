@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
   ArrowLeft,
+  ArrowUp,
   Expand,
   Eye,
   Info,
   Maximize,
+  MessageSquare,
   Minimize,
   PictureInPicture2,
   RotateCw,
@@ -24,6 +26,7 @@ import {
   FRAME_RATES,
   MAX_VIEWERS,
   RESOLUTIONS,
+  STREAM_EMOJIS,
   canStream,
   changeQuality,
   leaveWatch,
@@ -31,6 +34,8 @@ import {
   remoteMedia,
   resLabel,
   retryWatch,
+  sendStreamChat,
+  sendStreamReact,
   startStream,
   stopStream,
   streamOpts,
@@ -147,19 +152,171 @@ function StreamVideo(props: { src: MediaStream | null; rev?: number; muted?: boo
   return <video ref={ref} autoPlay playsInline muted={props.muted} />;
 }
 
+// ---------- chat & reactions ----------
+function StreamBursts() {
+  const bursts = useApp((s) => s.streamBursts);
+  if (!bursts.length) return null;
+  return (
+    <div class="stream-bursts" aria-hidden="true">
+      {bursts.map((b) => (
+        <span key={b.id} class="stream-burst" style={{ left: `${b.x}%` }}>
+          {b.emoji}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function ReactBar({ disabled }: { disabled?: boolean }) {
+  return (
+    <div class="react-bar" role="group" aria-label="Quick reactions">
+      {STREAM_EMOJIS.map((emoji) => (
+        <button
+          key={emoji}
+          type="button"
+          class="react-btn"
+          disabled={disabled}
+          aria-label={`React with ${emoji}`}
+          onClick={() => {
+            if (sendStreamReact(emoji)) sfx.pop();
+          }}
+        >
+          {emoji}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function ChatToggle({ open, unread, onClick, variant = "player" }: { open: boolean; unread: number; onClick: () => void; variant?: "player" | "stage" }) {
+  return (
+    <button
+      type="button"
+      class={cx(variant === "player" ? "pbtn chat-btn" : "btn btn--ghost btn--sm chat-btn", open && "is-on")}
+      {...tip(open ? "Hide chat" : "Show chat")}
+      onClick={onClick}
+    >
+      <MessageSquare size={variant === "player" ? 19 : 16} />
+      {variant === "stage" && <span>Chat</span>}
+      {!open && unread > 0 && <span class="chat-badge">{unread > 99 ? "99+" : unread}</span>}
+    </button>
+  );
+}
+
+function StreamChat({ canSend, onClose }: { canSend: boolean; onClose: () => void }) {
+  const msgs = useApp((s) => s.streamChat);
+  const [text, setText] = useState("");
+  const listRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [msgs.length]);
+
+  const submit = (e: Event) => {
+    e.preventDefault();
+    if (!canSend) return;
+    if (sendStreamChat(text)) setText("");
+  };
+
+  return (
+    <aside class="stream-chat" aria-label="Stream chat">
+      <div class="stream-chat-head">
+        <div>
+          <b>Stream chat</b>
+          <small>Disappears when stream ends</small>
+        </div>
+        <button type="button" class="icon-btn" {...tip("Hide chat")} onClick={onClose}>
+          <X size={17} />
+        </button>
+      </div>
+      <div class="stream-chat-list" ref={listRef}>
+        {msgs.length === 0 ? (
+          <div class="stream-chat-empty">
+            <p>No messages yet.</p>
+            <small>Say hi or drop a reaction.</small>
+          </div>
+        ) : (
+          msgs.map((m) => (
+            <div key={m.id} class="stream-chat-msg">
+              <Avatar name={m.name} color={m.color} size={22} />
+              <div class="stream-chat-body">
+                <b style={{ color: colorOf(m.color) }}>{m.name}</b>
+                <span>{m.text}</span>
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+      <form class="stream-chat-form" onSubmit={submit}>
+        <input
+          type="text"
+          value={text}
+          maxLength={200}
+          disabled={!canSend}
+          placeholder={canSend ? "Say something…" : "Connecting chat…"}
+          aria-label="Chat message"
+          onInput={(e) => setText((e.target as HTMLInputElement).value)}
+        />
+        <button type="submit" class="stream-chat-send" disabled={!canSend || !text.trim()} aria-label="Send message">
+          <ArrowUp size={16} />
+        </button>
+      </form>
+    </aside>
+  );
+}
+
 // ---------- the Live channel ----------
 export function StreamStage({ tag, view }: { tag: string; view: RoomView }) {
   const stream = useApp((s) => s.stream);
   const viewing = useApp((s) => s.viewing);
+  const streamChat = useApp((s) => s.streamChat);
+  const me = useApp((s) => s.me?.pub);
   const lives = useLives(tag);
   const now = useClock(1000);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [unread, setUnread] = useState(0);
+  const lastSeenId = useRef<string | null>(null);
 
-  if (viewing && viewing.tag === tag) return <Player />;
+  useEffect(() => {
+    if (!streamChat.length) {
+      setUnread(0);
+      lastSeenId.current = null;
+      return;
+    }
+    const latest = streamChat[streamChat.length - 1];
+    if (chatOpen) {
+      setUnread(0);
+      lastSeenId.current = latest.id;
+      return;
+    }
+    const idx = lastSeenId.current ? streamChat.findIndex((m) => m.id === lastSeenId.current) : -1;
+    const added = idx >= 0 ? streamChat.slice(idx + 1) : streamChat;
+    const count = added.filter((m) => m.by !== me).length;
+    if (count > 0) setUnread((u) => u + count);
+    lastSeenId.current = latest.id;
+  }, [streamChat, chatOpen, me]);
+
+  const toggleChat = () => {
+    sfx.tap();
+    setChatOpen((o) => !o);
+    setUnread(0);
+  };
+
+  if (viewing && viewing.tag === tag) {
+    return (
+      <div class={cx("stream-stage", chatOpen && "has-chat")}>
+        <Player chatOpen={chatOpen} unread={unread} onToggleChat={toggleChat} />
+        {chatOpen && <StreamChat canSend={!!viewing.chatReady && viewing.phase === "live"} onClose={() => setChatOpen(false)} />}
+      </div>
+    );
+  }
 
   const mine = stream?.tag === tag;
-  return (
+  const stageBody = (
     <div class="stage">
-      {mine && <MyStream view={view} />}
+      {mine && <MyStream view={view} chatOpen={chatOpen} unread={unread} onToggleChat={toggleChat} />}
       {lives.length > 0 && (
         <>
           {mine && <div class="side-cat stage-cat">Also live</div>}
@@ -214,6 +371,13 @@ export function StreamStage({ tag, view }: { tag: string; view: RoomView }) {
       )}
     </div>
   );
+  if (!mine) return stageBody;
+  return (
+    <div class={cx("stage-wrap", chatOpen && "has-chat")}>
+      {stageBody}
+      {chatOpen && <StreamChat canSend onClose={() => setChatOpen(false)} />}
+    </div>
+  );
 }
 
 export function GoLiveButton({ ghost }: { ghost?: boolean }) {
@@ -231,7 +395,7 @@ export function GoLiveButton({ ghost }: { ghost?: boolean }) {
 }
 
 // ---------- my own stream ----------
-function MyStream({ view }: { view: RoomView }) {
+function MyStream({ view, chatOpen, unread, onToggleChat }: { view: RoomView; chatOpen: boolean; unread: number; onToggleChat: () => void }) {
   const stream = useApp((s) => s.stream)!;
   const now = useClock(1000);
   const stats = useStats(streamerStats, stream.viewers.length > 0);
@@ -245,11 +409,19 @@ function MyStream({ view }: { view: RoomView }) {
   const parts = statLine(stats, "out");
   return (
     <section class="mystream">
-      <div class="mystream-video">
-        <StreamVideo src={localMedia()} muted />
-        <span class="mystream-tag">
-          <LivePill /> {elapsed(stream.since, now)}
-        </span>
+      <div class="mystream-media">
+        <div class="mystream-video">
+          <StreamVideo src={localMedia()} muted />
+          <StreamBursts />
+          <span class="mystream-tag">
+            <LivePill /> {elapsed(stream.since, now)}
+          </span>
+        </div>
+        <div class="mystream-bar">
+          <ReactBar />
+          <span class="pspacer" />
+          <ChatToggle open={chatOpen} unread={unread} onClick={onToggleChat} variant="stage" />
+        </div>
       </div>
       <div class="mystream-side">
         <div>
@@ -452,7 +624,7 @@ function useVolume() {
   };
 }
 
-function Player() {
+function Player({ chatOpen, unread, onToggleChat }: { chatOpen: boolean; unread: number; onToggleChat: () => void }) {
   const { viewing, name, color, live } = useStreamer();
   const { vol, muted, setVol, toggleMute } = useVolume();
   const wrap = useRef<HTMLDivElement>(null);
@@ -541,6 +713,7 @@ function Player() {
       onDblClick={(e) => (e.target as HTMLElement).closest(".player-bar, .player-top") || toggleFull()}
     >
       <StreamVideo src={remoteMedia()} rev={viewing.rev} muted={muted} volume={vol} videoRef={videoRef} onBlocked={() => setBlocked(true)} />
+      <StreamBursts />
 
       {phase !== "live" && (
         <div class="player-state">
@@ -635,6 +808,7 @@ function Player() {
             }}
           />
         </div>
+        <ReactBar disabled={phase !== "live" || !viewing.chatReady} />
         <span class="pspacer" />
         <button class={cx("pbtn", showStats && "is-on")} {...tip("Stream info")} onClick={() => setShowStats(!showStats)}>
           <Info size={20} />
@@ -647,6 +821,7 @@ function Player() {
         <button class="pbtn" {...tip(full ? "Exit full screen (F)" : "Full screen (F)")} onClick={toggleFull}>
           {full ? <Minimize size={20} /> : <Maximize size={20} />}
         </button>
+        <ChatToggle open={chatOpen} unread={unread} onClick={onToggleChat} />
         <button class="pbtn pbtn--leave" onClick={() => leaveWatch()}>
           Leave
         </button>

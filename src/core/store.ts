@@ -60,6 +60,26 @@ export interface ViewState {
   phase: "connecting" | "live" | "reconnecting" | "ended" | "failed";
   why?: string;
   rev: number;
+  chatReady?: boolean;
+}
+
+/** Ephemeral chat message sent over a live stream's DataChannel. */
+export interface StreamMsg {
+  id: string;
+  by: string;
+  name: string;
+  color: number;
+  text: string;
+  t: number;
+}
+
+/** Ephemeral floating emoji reaction on a live stream. */
+export interface StreamBurst {
+  id: string;
+  by: string;
+  emoji: string;
+  x: number;
+  t: number;
 }
 
 export interface Presence {
@@ -122,6 +142,8 @@ export interface AppState {
   tick: number;
   stream: StreamState | null;
   viewing: ViewState | null;
+  streamChat: StreamMsg[];
+  streamBursts: StreamBurst[];
 }
 
 const initial: AppState = {
@@ -148,6 +170,8 @@ const initial: AppState = {
   tick: Date.now(),
   stream: null,
   viewing: null,
+  streamChat: [],
+  streamBursts: [],
 };
 
 let state = initial;
