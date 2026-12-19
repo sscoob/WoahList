@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { Check, Copy, Download, Keyboard, KeyRound, Monitor, Moon, Share, Smartphone, Sun } from "lucide-preact";
+import { Check, Copy, Download, Keyboard, KeyRound, Monitor, Moon, Share, Smartphone, Sun, Upload } from "lucide-preact";
 import { app, closeModal, toast, useApp, type Modal } from "../core/store";
 import type { ThemePref } from "../core/theme";
 import {
   codeOf,
   createRoom,
   exportTransfer,
+  importBackup,
   importTransfer,
   joinRoom,
   leaveRoom,
@@ -21,6 +22,7 @@ import { safeUrl } from "../core/crdt";
 import { prettyHost } from "../core/search";
 import { CHANGELOG } from "../core/changelog";
 import { exportRoomJson, exportRoomMarkdown } from "../core/export";
+import { planImport, type ImportPlan } from "../core/import";
 import { VERSION, applyUpdate } from "../core/update";
 import { sfx } from "../core/sfx";
 import { Avatar, DlgHead, cx, isStandalone } from "./common";
@@ -370,6 +372,72 @@ function Invite() {
 }
 
 // ---------------- list settings ----------------
+const counted = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+function ImportJson({ tag }: { tag: string }) {
+  const picker = useRef<HTMLInputElement>(null);
+  const busy = useRef(false);
+  const [reading, setReading] = useState(false);
+  const [plan, setPlan] = useState<ImportPlan | null>(null);
+  const [error, setError] = useState("");
+  const preview = async (file: File) => {
+    if (busy.current) return;
+    busy.current = true;
+    setReading(true);
+    setPlan(null);
+    setError("");
+    try {
+      const text = await file.text();
+      const view = app.get().views[tag];
+      if (view) setPlan(planImport(text, view));
+    } catch (err) {
+      setError(err instanceof Error && !(err instanceof DOMException) ? err.message : "Couldn't read that file. Try another backup.");
+    } finally {
+      busy.current = false;
+      setReading(false);
+    }
+  };
+  const confirm = () => {
+    if (busy.current || !plan) return;
+    busy.current = true;
+    try {
+      const { titles, sites } = importBackup(tag, plan);
+      const added = [titles && counted(titles, "title"), sites && counted(sites, "site")].filter(Boolean);
+      toast(added.length ? `Imported ${added.join(" and ")}` : "Everything is already here.", { kind: "ok" });
+      sfx.success();
+      setPlan(null);
+    } catch {
+      setError("Couldn't import the backup. Open the list and try again.");
+    } finally {
+      busy.current = false;
+    }
+  };
+  return (
+    <>
+      <input ref={picker} hidden type="file" accept=".json,application/json" onChange={(e) => {
+        const file = e.currentTarget.files?.[0];
+        e.currentTarget.value = "";
+        if (file) void preview(file);
+      }} />
+      <button type="button" class="btn btn--ghost btn--sm" disabled={reading} onClick={() => picker.current?.click()}>
+        <Upload size={14} /> {reading ? "Reading…" : "Import JSON"}
+      </button>
+      {error && <small role="alert">{error}</small>}
+      {plan && (
+        <div class="import-preview" role="status">
+          <b>Found {counted(plan.total, "title")} — {plan.items.length} new, {plan.total - plan.items.length} already here</b>
+          <small>{plan.sites.length > 0 && `Includes ${counted(plan.sites.length, "new site")}. `}Existing titles and ratings stay as they are.</small>
+          {(plan.items.length > 0 || plan.sites.length > 0) && (
+            <button type="button" class="btn btn--primary btn--sm" onClick={confirm}>
+              Import {plan.items.length ? counted(plan.items.length, "title") : counted(plan.sites.length, "site")}
+            </button>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
 function ListSettings() {
   const tag = useApp((s) => s.active);
   const view = useApp((s) => (s.active ? s.views[s.active] : undefined));
@@ -434,8 +502,8 @@ function ListSettings() {
         {view && (
           <div class="set-row export-row">
             <div>
-              <b>Export list</b>
-              <small>Copy as Markdown or download a JSON backup</small>
+              <b>Export list or import a backup</b>
+              <small>Copy the list or save and restore a JSON backup.</small>
             </div>
             <div class="export-acts">
               <button type="button" class="btn btn--ghost btn--sm" onClick={() => void copyMarkdown()}>
@@ -446,6 +514,7 @@ function ListSettings() {
                 <Download size={14} />
                 Download JSON
               </button>
+              <ImportJson key={tag} tag={tag} />
             </div>
           </div>
         )}

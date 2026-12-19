@@ -15,12 +15,13 @@ import {
   RATING_MIN,
   STATUSES,
   isFmt,
+  normalizeTags,
 } from "./model";
 
 const KINDS: Kind[] = ["movie", "show", "anime", "video", "book", "game", "other"];
 const ID = "[a-z0-9]{4,24}";
 const PUB = "[0-9a-f]{64}";
-const KEY_RE = new RegExp(`^(?:meta|[isdlp]:${ID}|[rn]:${ID}:${PUB}|m:${PUB})$`);
+const KEY_RE = new RegExp(`^(?:meta|[isdlpt]:${ID}|[rnv]:${ID}:${PUB}|m:${PUB})$`);
 const MAX_T = 1e13;
 
 const str = (v: unknown, max: number, min = 0): string | undefined => {
@@ -53,14 +54,12 @@ function cleanMeta(v: unknown): Meta | undefined {
   return { name, icon: str(o.icon, 16) ?? "", color: int(o.color, 0, COLORS.length - 1) ?? 0 };
 }
 
-function cleanItem(v: unknown): ItemBase | undefined {
+export type ItemFields = Omit<ItemBase, "by" | "at" | "src">;
+export function cleanItemFields(v: unknown): ItemFields | undefined {
   const o = obj(v);
   const title = str(o?.title, 200, 1);
   if (!o || !title || !KINDS.includes(o.kind as Kind)) return undefined;
-  const by = typeof o.by === "string" && /^[0-9a-f]{64}$/.test(o.by) ? o.by : undefined;
-  const at = num(o.at);
-  if (!by || at === undefined) return undefined;
-  const item: ItemBase = { title, kind: o.kind as Kind, by, at };
+  const item: ItemFields = { title, kind: o.kind as Kind };
   if (item.kind === "book" && isFmt(o.fmt)) item.fmt = o.fmt;
   const year = int(o.year, 1800, 2300);
   if (year) item.year = year;
@@ -70,9 +69,18 @@ function cleanItem(v: unknown): ItemBase | undefined {
   if (url) item.url = url;
   const sub = str(o.sub, 160);
   if (sub) item.sub = sub;
-  const src = str(o.src, 120);
-  if (src) item.src = src;
   return item;
+}
+
+function cleanItem(v: unknown): ItemBase | undefined {
+  const o = obj(v);
+  const fields = cleanItemFields(o);
+  if (!o || !fields || typeof o.by !== "string" || !/^[0-9a-f]{64}$/.test(o.by)) return undefined;
+  const at = num(o.at);
+  if (at === undefined) return undefined;
+  const src = str(o.src, 120);
+  const { title, kind, ...extra } = fields;
+  return { title, kind, by: o.by, at, ...extra, ...(src ? { src } : {}) };
 }
 
 function cleanStatus(v: unknown): StatusVal | undefined {
@@ -84,7 +92,7 @@ function cleanStatus(v: unknown): StatusVal | undefined {
   return { st: o.st as Status, at, q };
 }
 
-function cleanSite(v: unknown): Site | null | undefined {
+export function cleanSite(v: unknown): Site | null | undefined {
   if (v === null) return null;
   const o = obj(v);
   const name = str(o?.name, 40, 1);
@@ -92,7 +100,7 @@ function cleanSite(v: unknown): Site | null | undefined {
   return name && url ? { name, url } : undefined;
 }
 
-function cleanProgress(v: unknown): ProgressVal | null | undefined {
+export function cleanProgress(v: unknown): ProgressVal | null | undefined {
   if (v === null) return null;
   const o = obj(v);
   if (!o || typeof o.at !== "string") return undefined;
@@ -132,6 +140,10 @@ export function cleanValue(key: string, v: unknown): unknown {
       return cleanSite(v);
     case "p":
       return cleanProgress(v);
+    case "t":
+      return Array.isArray(v) && v.every((tag) => typeof tag === "string") ? normalizeTags(v) : undefined;
+    case "v":
+      return v === null || typeof v === "boolean" ? v : undefined;
   }
   return undefined;
 }
@@ -145,7 +157,7 @@ export function sanitizeRegs(raw: unknown, author: string, limit = 20000): Regs 
   for (const [key, reg] of Object.entries(o)) {
     if (++n > limit) break;
     if (!KEY_RE.test(key)) continue;
-    if ((key[0] === "r" || key[0] === "n") && !key.endsWith(":" + author)) continue;
+    if ("rnv".includes(key[0]) && !key.endsWith(":" + author)) continue;
     if (key.startsWith("m:") && key.slice(2) !== author) continue;
     const r = obj(reg);
     const t = num(r?.t);
@@ -202,6 +214,8 @@ export interface Item extends ItemBase {
   status: StatusVal;
   statusBy: string;
   ratings: Record<string, number>;
+  tags: string[];
+  votes: string[];
   takes: Record<string, { text: string; t: number }>;
   avg: number | null;
   progress?: ProgressVal;
@@ -252,6 +266,7 @@ export function deriveView(win: Map<string, Winner>): RoomView {
   const statuses = new Map<string, Winner>();
   const removed = new Map<string, Winner>();
   const ratings = new Map<string, Record<string, number>>();
+  const votes = new Map<string, string[]>();
   const takes = new Map<string, Record<string, { text: string; t: number }>>();
   const progresses = new Map<string, Winner>();
   const rateWins: [string, string, Winner][] = [];
@@ -275,6 +290,13 @@ export function deriveView(win: Map<string, Winner>): RoomView {
         break;
       case "d":
         removed.set(id, w);
+        break;
+      case "v":
+        if (w.v === true) {
+          const voters = votes.get(id) ?? [];
+          voters.push(who);
+          votes.set(id, voters);
+        }
         break;
       case "r":
         if (typeof w.v === "number") {
@@ -321,6 +343,8 @@ export function deriveView(win: Map<string, Winner>): RoomView {
       status,
       statusBy: sw?.by ?? base.by,
       ratings: r,
+      tags: (win.get("t:" + id)?.v as string[] | undefined) ?? [],
+      votes: votes.get(id)?.sort() ?? [],
       takes: takes.get(id) ?? {},
       avg: vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null,
       ...(prog ? { progress: prog, progressBy: pw!.by, progressAt: pw!.t } : {}),

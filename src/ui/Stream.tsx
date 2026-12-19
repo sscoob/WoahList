@@ -194,6 +194,7 @@ function ChatToggle({ open, unread, onClick, variant = "player" }: { open: boole
       type="button"
       class={cx(variant === "player" ? "pbtn chat-btn" : "btn btn--ghost btn--sm chat-btn", open && "is-on")}
       {...tip(open ? "Hide chat" : "Show chat")}
+      aria-expanded={open}
       onClick={onClick}
     >
       <MessageSquare size={variant === "player" ? 19 : 16} />
@@ -212,7 +213,7 @@ function StreamChat({ canSend, onClose }: { canSend: boolean; onClose: () => voi
     const el = listRef.current;
     if (!el) return;
     el.scrollTop = el.scrollHeight;
-  }, [msgs.length]);
+  }, [msgs]);
 
   const submit = (e: Event) => {
     e.preventDefault();
@@ -231,7 +232,7 @@ function StreamChat({ canSend, onClose }: { canSend: boolean; onClose: () => voi
           <X size={17} />
         </button>
       </div>
-      <div class="stream-chat-list" ref={listRef}>
+      <div class="stream-chat-list" ref={listRef} role="log" aria-label="Chat messages">
         {msgs.length === 0 ? (
           <div class="stream-chat-empty">
             <p>No messages yet.</p>
@@ -242,7 +243,7 @@ function StreamChat({ canSend, onClose }: { canSend: boolean; onClose: () => voi
             <div key={m.id} class="stream-chat-msg">
               <Avatar name={m.name} color={m.color} size={22} />
               <div class="stream-chat-body">
-                <b style={{ color: colorOf(m.color) }}>{m.name}</b>
+                <b style={{ "--mc": colorOf(m.color) }}>{m.name}</b>
                 <span>{m.text}</span>
               </div>
             </div>

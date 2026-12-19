@@ -8,6 +8,7 @@ import * as relay from "./relay";
 import type { Event } from "./relay";
 import { app, toast, isOnline, type Channel, type Me, type Settings, type Presence } from "./store";
 import { sameWork, type Result } from "./search";
+import { missingFrom, type ImportPlan } from "./import";
 import { activeParty, countdownText, isPartyActive, type PartyPing } from "./party";
 import { sfx } from "./sfx";
 import { applyTheme, watchSystemTheme } from "./theme";
@@ -152,8 +153,8 @@ function mergeStored(rt: Rt, stored: RoomData | null) {
   let changed = false;
   for (const [key, part] of Object.entries(stored.parts ?? {})) {
     const cur = rt.data.parts[key];
-    if (!part?.ev || (cur && !newerEvent(part.ev, cur))) continue;
-    rt.data.parts[key] = part;
+    if (!part?.ev || typeof part.pub !== "string" || !part.regs || (cur && !newerEvent(part.ev, cur))) continue;
+    rt.data.parts[key] = { ...part, regs: sanitizeRegs(part.regs, part.pub) };
     if (part.pub === me.pub) delete rt.data.sent[part.d];
     changed = true;
   }
@@ -499,7 +500,7 @@ async function ingestPresence(rt: Rt, ev: Event) {
         const suffix = st.active !== tag && roomName ? ` in ${roomName}` : "";
         const partyId = pres.party.id;
         sfx.notify();
-        toast(`${who} is starting ${pres.party.title} ${when}${suffix}`, {
+        toast(`${who} · ${pres.party.title} ${when}${suffix}`, {
           kind: "info",
           ms: 10_000,
           action: {
@@ -1012,6 +1013,27 @@ export function codeOf(tag: string) {
 }
 
 // ---------- items ----------
+export function importBackup(tag: string, preview: ImportPlan) {
+  const rt = rooms.get(tag);
+  if (!rt || !me) throw new Error("Open the list again to import your backup.");
+  if (rt.recomputeTimer) computeView(rt);
+  const { items, sites } = missingFrom(rt.view, preview);
+  const entries: [string, unknown][] = [];
+  const now = Date.now();
+  let q = Math.max(now, rt.view.byStatus.next.at(-1)?.status.q ?? 0);
+  // Fresh keys keep old removals, ratings and edits separate, even while offline.
+  for (const [i, { id: _sourceId, status, progress, tags, ...fields }] of items.entries()) {
+    const id = "c" + hex(randomBytes(8));
+    const at = now - i;
+    entries.push(["i:" + id, { ...fields, by: me.pub, at }], ["s:" + id, { st: status, at, q: ++q }]);
+    if (progress) entries.push(["p:" + id, progress]);
+    if (tags.length) entries.push(["t:" + id, tags]);
+  }
+  for (const site of sites) entries.push(["l:s" + hex(randomBytes(8)), site]);
+  if (entries.length) write(tag, entries);
+  return { titles: items.length, sites: sites.length };
+}
+
 export function addResults(tag: string, results: Result[], st: Status): number {
   const rt = rooms.get(tag);
   if (!rt || !me) return 0;
@@ -1122,6 +1144,17 @@ export function rate(tag: string, id: string, v: number | null) {
 
 export function setTake(tag: string, id: string, text: string) {
   write(tag, [[`n:${id}:${myPub()}`, text]]);
+}
+
+export function setTags(tag: string, id: string, tags: string[]) {
+  write(tag, [["t:" + id, tags]]);
+}
+
+export function toggleVote(tag: string, id: string) {
+  const item = getRoom(tag)?.byId.get(id);
+  if (!item || !me || (item.status.st !== "next" && item.status.st !== "backlog")) return;
+  write(tag, [[`v:${id}:${me.pub}`, item.votes.includes(me.pub) ? null : true]]);
+  sfx.tap();
 }
 
 export function setProgress(tag: string, id: string, prog: ProgressVal | null) {

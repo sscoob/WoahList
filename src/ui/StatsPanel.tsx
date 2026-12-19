@@ -107,9 +107,9 @@ export function StatsPanel({ view }: { view: RoomView }) {
                         <Avatar name={m.b.name} color={m.b.color} size={24} />
                       </span>
                       <span class="match-names">
-                        <b style={{ color: colorOf(m.a.color) }}>{m.a.pub === myPub ? "You" : m.a.name}</b>
+                        <b style={{ "--mc": colorOf(m.a.color) }}>{m.a.pub === myPub ? "You" : m.a.name}</b>
                         <span class="muted"> & </span>
-                        <b style={{ color: colorOf(m.b.color) }}>{m.b.pub === myPub ? "You" : m.b.name}</b>
+                        <b style={{ "--mc": colorOf(m.b.color) }}>{m.b.pub === myPub ? "You" : m.b.name}</b>
                       </span>
                     </div>
                     <span class="match-score">
@@ -144,7 +144,7 @@ export function StatsPanel({ view }: { view: RoomView }) {
                   <Avatar name={a.stat.member.name} color={a.stat.member.color} size={28} />
                   <div class="award-text">
                     <small>{a.label}</small>
-                    <b style={{ color: colorOf(a.stat.member.color) }}>
+                    <b style={{ "--mc": colorOf(a.stat.member.color) }}>
                       {a.stat.member.pub === myPub ? "You" : a.stat.member.name}
                     </b>
                     <span>{a.detail}</span>

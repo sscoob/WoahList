@@ -4,6 +4,7 @@ import { decodeCode, encodeCode } from "../src/core/invite";
 import { importKey, sealJson } from "../src/core/crypto";
 import { roomKeys } from "../src/core/invite";
 import { putWinner } from "../src/core/crdt";
+import { planImport } from "../src/core/import";
 import type { Winner } from "../src/core/model";
 
 const relay = vi.hoisted(() => ({
@@ -50,6 +51,59 @@ beforeEach(async () => {
   engine.createMe("Friend", 0);
 });
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+it("saves shared tags and toggles only my vote in queue and backlog", async () => {
+  const tag = (await engine.createRoom("List", "", 0))!;
+  const id = engine.addCustom(tag, "One", "show", undefined, "next");
+  engine.setTags(tag, id, [" Cozy ", "cozy", "Late night"]);
+  engine.toggleVote(tag, id);
+  expect(engine.getRoom(tag)?.byId.get(id)).toMatchObject({ tags: ["cozy", "late-night"], votes: [engine.myPub()] });
+  engine.setStatus(tag, id, "backlog");
+  engine.toggleVote(tag, id);
+  expect(roomData(tag).mine[`v:${id}:${engine.myPub()}`].v).toBeNull();
+  engine.setStatus(tag, id, "done");
+  engine.toggleVote(tag, id);
+  expect(engine.getRoom(tag)?.byId.get(id)?.votes).toEqual([]);
+});
+
+it("checks vote authors and tags when merging another tab's saved parts", async () => {
+  await engine.boot();
+  const tag = (await engine.createRoom("List", "", 0))!;
+  const id = engine.addCustom(tag, "One", "show", undefined, "next");
+  const stored = roomData(tag);
+  const pub = "b".repeat(64);
+  stored.parts[pub + "|test"] = {
+    pub, d: "test", ev: { pubkey: pub, created_at: 1 }, regs: {
+      [`v:${id}:${pub}`]: { v: true, t: 1 },
+      [`v:${id}:${engine.myPub()}`]: { v: true, t: 1 },
+      [`t:${id}`]: { v: ["My Tag"], t: 1 },
+    },
+  };
+  window.dispatchEvent(Object.assign(new Event("storage"), { key: "wl:room:" + tag, newValue: JSON.stringify(stored) }));
+  expect(engine.getRoom(tag)?.byId.get(id)).toMatchObject({ tags: ["my-tag"], votes: [pub] });
+});
+
+it("rechecks a preview before writing once and preserves ratings, existing order and deleted items", async () => {
+  const tag = (await engine.createRoom("List", "", 0))!;
+  const old = engine.addCustom(tag, "Old", "movie", undefined, "next");
+  engine.rate(tag, old, 11);
+  engine.removeItem(tag, old);
+  const plan = planImport(JSON.stringify({ version: 1, items: [
+    { id: old, title: "New", kind: "movie", status: "next", tags: ["cry"], progress: { at: "1:23" } },
+    { id: "item2", title: "Second", kind: "show", status: "next" },
+    { id: "item3", title: "Third", kind: "movie", status: "done" },
+  ], sites: [{ name: "Site", url: "https://example.org" }] }), engine.getRoom(tag)!);
+  const current = engine.addCustom(tag, "Third", "movie", undefined, "next");
+  engine.rate(tag, current, 8);
+  expect(engine.importBackup(tag, plan)).toEqual({ titles: 2, sites: 1 });
+  expect(engine.importBackup(tag, plan)).toEqual({ titles: 0, sites: 0 });
+  const view = engine.getRoom(tag)!;
+  expect(view.byStatus.next.map((i) => i.title)).toEqual(["Third", "New", "Second"]);
+  expect(view.byId.has(old)).toBe(false);
+  expect(view.byId.get(current)?.avg).toBe(8);
+  expect(view.byStatus.next[1]).toMatchObject({ tags: ["cry"], progress: { at: "1:23" }, ratings: {} });
+  expect(view.sites).toHaveLength(1);
+});
 
 it("opens a launch invite for an existing profile, even if the saved list index is broken", async () => {
   storage.set("wl:rooms", "{}");

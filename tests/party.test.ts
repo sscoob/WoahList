@@ -89,6 +89,9 @@ describe("activeParty", () => {
       [A]: { at: now, off: true, party: ping },
     };
     expect(activeParty(presence, null, null, B, now)).toBeNull();
+    const stale = { at: now - 150_000, party: ping, ready: ping.id };
+    expect(activeParty({ [A]: stale }, null, null, B, now)).toBeNull();
+    expect(activeParty({ [B]: stale }, ping, null, A, now)?.readyPubs).toEqual([A]);
   });
 
   it("automatically includes the host and deduplicates readyPubs", () => {

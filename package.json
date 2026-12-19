@@ -1,7 +1,7 @@
 {
   "name": "woahlist",
   "private": true,
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "A tiny shared watchlist for you and your friends.",
   "type": "module",
   "scripts": {

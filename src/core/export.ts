@@ -25,6 +25,8 @@ export function exportRoomMarkdown(view: RoomView): string {
       const head = item.url ? `[**${item.title}**](${item.url})` : `**${item.title}**`;
       const avg = item.avg !== null ? ` — ${fmtRating(Math.round(item.avg * 10) / 10)}/10 (${ratingLabel(Math.round(item.avg))})` : "";
       lines.push(`- ${head} (${meta})${avg}`);
+      if (item.tags.length) lines.push(`  - Tags: ${item.tags.join(", ")}`);
+      if (item.progress) lines.push(`  - Progress: ${[item.progress.at, item.progress.note].filter(Boolean).join(" — ")}`);
 
       const whoPubs = [...new Set([...Object.keys(item.ratings), ...Object.keys(item.takes)])].sort((a, b) =>
         (view.memberMap.get(a)?.name ?? a).localeCompare(view.memberMap.get(b)?.name ?? b),
@@ -72,6 +74,8 @@ export function exportRoomJson(view: RoomView): string {
         ...(it.poster ? { poster: it.poster } : {}),
         ...(it.sub ? { sub: it.sub } : {}),
         status: it.status.st,
+        ...(it.tags.length ? { tags: it.tags } : {}),
+        ...(it.progress ? { progress: it.progress } : {}),
         queueOrder: it.status.q,
         addedAt: it.at,
         addedBy: view.memberMap.get(it.by)?.name ?? it.by,

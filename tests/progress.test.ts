@@ -103,6 +103,13 @@ describe("progress deriveView", () => {
 });
 
 describe("bumpProgress", () => {
+  it("carries seconds and minutes and keeps large chapter numbers exact", () => {
+    expect(bumpProgress("0:59", "movie")).toBe("1:00");
+    expect(bumpProgress("01:09:59", "video")).toBe("01:10:00");
+    expect(bumpProgress("1:59:59", "movie")).toBe("2:00:00");
+    expect(bumpProgress("9007199254740992", "book")).toBe("9007199254740993");
+  });
+
   it("initializes defaults for every category and format", () => {
     const expected: Record<Cat, string> = {
       show: "S1 E1",

@@ -1,14 +1,64 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { ArrowDown, ArrowUp, ArrowUpToLine, Check, Clock, Copy, ExternalLink, Pencil, Play, Trash, X } from "lucide-preact";
 import { closeModal, toast, useApp } from "../core/store";
-import { editItem, moveInNext, moveToTop, rate, removeItem, restoreItem, setProgress, setTake, setWatching, startParty } from "../core/engine";
-import { CATS, CAT_LABEL, STATUSES, STATUS_INFO, bumpProgress, catOf, colorOf, isReading, ratingLabel, splitCat, type Cat, type Fmt, type Kind, type ProgressVal, type Status } from "../core/model";
+import { editItem, moveInNext, moveToTop, rate, removeItem, restoreItem, setProgress, setTags, setTake, setWatching, startParty } from "../core/engine";
+import { CATS, CAT_LABEL, MAX_TAGS, STATUSES, STATUS_INFO, bumpProgress, catOf, colorOf, isReading, normalizeTags, ratingLabel, splitCat, type Cat, type Fmt, type Kind, type ProgressVal, type Status } from "../core/model";
 import { safeUrl } from "../core/crdt";
 import { prettyHost, siteSearchUrl } from "../core/search";
 import { sfx } from "../core/sfx";
 import { Avatar, Poster, RatingChip, KindIcon, cx, timeAgo, tip, useActiveRect } from "./common";
 import { RatingSlider } from "./RatingSlider";
-import { moveItem } from "./Board";
+import { moveItem, VoteButton } from "./Board";
+
+const MOODS = ["cozy", "hype", "cry", "late-night", "rewatch", "spooky", "short", "peak"];
+
+function TagEditor({ tags, save }: { tags: string[]; save: (tags: string[]) => void }) {
+  const [draft, setDraft] = useState("");
+  const full = tags.length >= MAX_TAGS;
+  const add = (text: string) => {
+    const next = normalizeTags([...tags, ...text.split(",")]);
+    if (next.length > tags.length) {
+      save(next);
+      sfx.tap();
+    }
+    setDraft("");
+  };
+  return (
+    <section class="sheet-sec">
+      <div class="sheet-sec-head">
+        <h4>Tags</h4>
+        <small class="muted">{full ? "Remove a tag to add another" : `${tags.length} of ${MAX_TAGS}`}</small>
+      </div>
+      <div class="chips tag-editor">
+        {[...new Set([...MOODS, ...tags])].map((t) => {
+          const active = tags.includes(t);
+          return (
+            <button key={t} type="button" class={cx("chip", active && "is-on")} aria-pressed={active}
+              disabled={full && !active} onClick={() => {
+                save(active ? tags.filter((v) => v !== t) : [...tags, t]);
+                sfx.tap();
+              }}>
+              <span>{t}</span>{active && <X size={12} />}
+            </button>
+          );
+        })}
+        <input class="take-input" value={draft} disabled={full} placeholder="Add a tag" aria-label="Add a tag" enterKeyHint="done"
+          onInput={(e) => {
+            const text = e.currentTarget.value;
+            if (text.includes(",")) add(text);
+            else setDraft(text);
+          }}
+          onKeyDown={(e) => {
+            if (!e.isComposing && (e.key === "Enter" || e.key === ",")) {
+              e.preventDefault();
+              add(e.currentTarget.value);
+            }
+          }} />
+        {draft.trim() && <button type="button" class="chip" disabled={full} onClick={() => add(draft)}>Add</button>}
+      </div>
+    </section>
+  );
+}
 
 export function ItemSheet({ id }: { id: string }) {
   const tag = useApp((s) => s.active);
@@ -179,6 +229,7 @@ export function ItemSheet({ id }: { id: string }) {
           ))}
         </div>
         <div class="sheet-moved">
+          <VoteButton tag={tag} item={item} view={view} me={me.pub} showNames />
           <span>
             {STATUS_INFO[item.status.st].label}
             {nextIdx >= 0 && nextList.length > 1 ? ` #${nextIdx + 1} of ${nextList.length}` : ""} · moved by {mover?.name ?? "someone"} {timeAgo(item.status.at)}
@@ -232,6 +283,8 @@ export function ItemSheet({ id }: { id: string }) {
             onSave={(p) => setProgress(tag, item.id, p)}
           />
         </section>
+
+        <TagEditor tags={item.tags} save={(tags) => setTags(tag, item.id, tags)} />
 
         <section class="sheet-sec">
           <h4>Your rating</h4>
@@ -342,10 +395,10 @@ export function favicon(url: string) {
 }
 
 function progressHint(cat: Cat): string {
-  if (cat === "show" || cat === "anime") return "Where you are (e.g. S2 E5)";
-  if (isReading(cat)) return "Where you are (e.g. Ch. 42)";
-  if (cat === "game") return "Where you are (e.g. Part 3)";
-  return "Where you are (e.g. 00:42:15)";
+  if (cat === "show" || cat === "anime") return "e.g. S2 E5";
+  if (isReading(cat)) return "e.g. Ch. 42";
+  if (cat === "game") return "e.g. Part 3";
+  return "e.g. 00:42:15";
 }
 
 function ProgressBox({

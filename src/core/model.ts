@@ -10,6 +10,8 @@
 //   n:<id>:<pub>         string (hot take)            only <pub>
 //   l:<id>               { name, url } | null (site)  anyone
 //   p:<id>               ProgressVal | null           anyone
+//   t:<id>               string[] (tags)              anyone
+//   v:<id>:<pub>         boolean | null (upvote)      only <pub>
 //   m:<pub>              Member                       only <pub>
 
 export type Status = "next" | "watching" | "backlog" | "done";
@@ -18,6 +20,18 @@ export type Kind = "movie" | "show" | "anime" | "video" | "book" | "game" | "oth
 export type Fmt = "manga" | "manhwa" | "manhua" | "comic" | "novel" | "lnovel" | "wnovel";
 /** What the UI shows: the kind, or the reading format for books. */
 export type Cat = Kind | Fmt;
+
+export const MAX_TAGS = 5;
+export function normalizeTags(raw: readonly unknown[]): string[] {
+  const tags = new Set<string>();
+  for (const value of raw) {
+    if (typeof value !== "string") continue;
+    const tag = value.trim().toLowerCase().replace(/\s+/g, "-").match(/^.{1,20}/u)?.[0];
+    if (tag) tags.add(tag);
+    if (tags.size === MAX_TAGS) break;
+  }
+  return [...tags];
+}
 
 export interface ItemBase {
   title: string;
@@ -188,13 +202,20 @@ function defaultProgress(cat: Cat): string {
 export function bumpProgress(cur: string | undefined, cat: Cat): string {
   const s = cur?.trim() ?? "";
   if (!s) return defaultProgress(cat);
+  const clock = s.match(/^(\d{1,6}):(?:([0-5]\d):)?59$/);
+  if (clock) {
+    const [, first, middle] = clock;
+    const carry = middle === undefined || middle === "59";
+    const head = carry ? String(Number(first) + 1).padStart(first.length, "0") : first;
+    return middle === undefined ? `${head}:00` : `${head}:${String((Number(middle) + 1) % 60).padStart(2, "0")}:00`;
+  }
   const m = s.match(/^(.*?)(\d+)([^\d]*)$/);
   if (!m) {
     const next = `${s} 2`;
     return next.length <= 40 ? next : s.slice(0, 40);
   }
   const [, prefix, digits, suffix] = m;
-  const raw = String(Number(digits) + 1);
+  const raw = String(BigInt(digits) + 1n);
   const padded = digits.length > 1 && digits.startsWith("0") ? raw.padStart(digits.length, "0") : raw;
   const out = `${prefix}${padded}${suffix}`;
   return out.length <= 40 ? out : s.slice(0, 40);

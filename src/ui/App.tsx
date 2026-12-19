@@ -240,6 +240,7 @@ function Shell() {
                   ref={filterRef}
                   value={filter}
                   placeholder="Filter"
+                  aria-label="Filter by title or tag"
                   onInput={(e) => setFilter((e.target as HTMLInputElement).value)}
                   onBlur={() => !filter && setFilterOpen(false)}
                   onKeyDown={(e) => {
@@ -296,7 +297,7 @@ function Shell() {
         <Banners />
         <div class="content" key={tag + channel}>
           {isStatus(channel) ? (
-            <Board tag={tag} view={view} status={channel} filter={filter} />
+            <Board key={tag + channel} tag={tag} view={view} status={channel} filter={filter} />
           ) : channel === "live" ? (
             <StreamStage tag={tag} view={view} />
           ) : channel === "sites" ? (
@@ -355,7 +356,7 @@ function Banners() {
           <div class="party-main">
             <span aria-hidden="true">🎬</span>
             <span class="party-text">
-              <b>{hostName}</b> is starting{" "}
+              <b>{hostName}</b> ·{" "}
               {canOpenItem ? (
                 <button
                   class="party-title"

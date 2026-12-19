@@ -1,4 +1,4 @@
-import type { Presence } from "./store";
+import { isOnline, type Presence } from "./store";
 
 export interface PartyPing {
   id: string;
@@ -61,7 +61,7 @@ export function activeParty(
   if (myParty) consider(myParty, myPub);
   if (presence) {
     for (const [pub, p] of Object.entries(presence)) {
-      if (p && !p.off && p.party) consider(p.party, pub);
+      if (isOnline(p, now) && p.party) consider(p.party, pub);
     }
   }
 
@@ -73,7 +73,7 @@ export function activeParty(
   if (myPub && myReady === party.id) readySet.add(myPub);
   if (presence) {
     for (const [pub, p] of Object.entries(presence)) {
-      if (p && !p.off && p.ready === party.id) readySet.add(pub);
+      if (isOnline(p, now) && p.ready === party.id) readySet.add(pub);
     }
   }
 

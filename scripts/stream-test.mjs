@@ -149,7 +149,7 @@ try {
   step("mini player works");
 
   // ---------- C leaves, A stops ----------
-  await c.mouse.move(200, 300);
+  await c.locator(".player").hover();
   await c.locator(".pbtn--leave").click();
   await until(async () => (await a.locator(".mystream-viewers .avatar").count()) === 1, 15000, "A back to 1 viewer");
   step("C left; A sees 1 viewer");

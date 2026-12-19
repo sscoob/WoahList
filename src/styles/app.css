@@ -1136,19 +1136,23 @@ input::placeholder {
   flex: 1 1 240px;
 }
 .party-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
   line-height: 1.35;
 }
 .party-title {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   font-weight: 700;
-  color: var(--accent);
+  color: var(--accent-text);
   text-decoration: underline;
   text-underline-offset: 3px;
 }
 .party-title:hover {
-  color: var(--accent-hover);
+  color: var(--text);
 }
 .party-time {
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 600;
 }
 .party-sep,
@@ -1175,7 +1179,7 @@ input::placeholder {
 }
 .party-ready {
   border-color: var(--accent-line);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 /* ==================== grid + cards ==================== */
@@ -1363,18 +1367,11 @@ input::placeholder {
   color: hsl(var(--ph, 40) 90% 62% / 0.2);
   pointer-events: none;
 }
-.res-thumb .poster-letter,
-.sheet-poster .card--rated .poster-fallback {
-  padding-bottom: 32px;
-}
-.poster-letter {
+.res-thumb .poster-letter {
   font-size: 34px;
   right: 6px;
 }
-.sheet-poster .card--rated .poster-fallback {
-  padding-bottom: 32px;
-}
-.poster-letter {
+.sheet-poster .poster-letter {
   font-size: 80px;
 }
 :root[data-theme="light"] .poster-letter {
@@ -1457,6 +1454,62 @@ input::placeholder {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+.board-tags {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  margin-bottom: 14px;
+  padding: 3px;
+}
+.board-tags .chip {
+  flex: none;
+  white-space: nowrap;
+}
+.tag-editor .chip,
+.board-tags .chip {
+  max-width: 100%;
+  padding: 0 10px;
+  font-size: 12px;
+}
+.tag-editor input {
+  flex: 1 1 116px;
+  min-width: 0;
+  padding: 0 11px;
+  height: 32px;
+  font-size: 14px;
+  border-radius: 99px;
+}
+.tag-editor .chip span,
+.card-tags span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.card-tags,
+.card-details {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 5px;
+}
+.card-tags {
+  font-size: 11px;
+  color: var(--muted);
+}
+.card-tags span {
+  padding: 3px 5px;
+  background: var(--bg-elev-2);
+  border-radius: 8px;
+}
+.card-details {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.upvote {
+  gap: 3px;
+  padding: 0 9px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
 .card-meta {
   display: flex;
   align-items: center;
@@ -1473,8 +1526,7 @@ input::placeholder {
   min-width: 0;
 }
 .card-prog-pill {
-  display: inline-flex;
-  align-items: center;
+  display: block;
   max-width: 100%;
   min-width: 0;
   height: 22px;
@@ -1686,6 +1738,8 @@ input::placeholder {
 
 /* ==================== tooltip ==================== */
 .tooltip {
+  max-width: min(360px, calc(100vw - 24px));
+  overflow-wrap: anywhere;
   position: fixed;
   z-index: 100;
   pointer-events: none;
@@ -1696,7 +1750,6 @@ input::placeholder {
   box-shadow: var(--shadow-pop);
   font-size: 13px;
   font-weight: 600;
-  white-space: nowrap;
   animation: tip-in 0.14s var(--ease);
 }
 .tooltip--right {
@@ -2059,6 +2112,16 @@ input::placeholder {
   gap: 8px;
   flex-wrap: wrap;
 }
+.import-preview {
+  width: 100%;
+  padding: 12px;
+  border-radius: var(--r);
+  background: var(--bg-elev);
+  animation: fade-up var(--t) var(--ease);
+}
+.import-preview button {
+  margin-top: 10px;
+}
 .switch {
   width: 44px;
   height: 26px;
@@ -2237,6 +2300,7 @@ input::placeholder {
   letter-spacing: 0.06em;
 }
 .sheet-title {
+  overflow-wrap: anywhere;
   margin: 6px 0 0;
   font-size: 26px;
   line-height: 1.12;
@@ -2245,6 +2309,7 @@ input::placeholder {
   animation: fade-up 0.35s var(--ease) both;
 }
 .sheet-sub {
+  overflow-wrap: anywhere;
   margin: 6px 0 0;
   color: var(--muted);
   font-size: 13px;
@@ -2255,6 +2320,14 @@ input::placeholder {
   gap: 8px;
   margin-top: 14px;
   flex-wrap: wrap;
+}
+.sheet-links .btn {
+  max-width: 100%;
+}
+.sheet-links small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .sheet-copy {
   background: var(--hover);
@@ -2321,6 +2394,7 @@ input::placeholder {
   color: var(--accent-text);
 }
 .sheet-moved {
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2329,6 +2403,15 @@ input::placeholder {
   font-size: 12px;
   color: var(--faint);
   padding: 2px 4px 8px;
+}
+.sheet-voters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+}
+.sheet-voters .upvote {
+  flex: none;
 }
 .sheet-queue-acts {
   display: inline-flex;
@@ -2377,6 +2460,8 @@ input::placeholder {
   gap: 8px;
 }
 .prog-meta {
+  overflow-wrap: anywhere;
+  margin-left: 8px;
   font-size: 12px;
   color: var(--faint);
 }
@@ -2453,8 +2538,11 @@ input::placeholder {
   font-size: 14px;
   color: var(--mc);
 }
-:root[data-theme="light"] .vote-text b {
-  color: color-mix(in srgb, var(--mc) 52%, #111113);
+:is(.stream-chat-body, .match-names, .award-text) b {
+  color: var(--mc);
+}
+:root[data-theme="light"] :is(.vote-text, .stream-chat-body, .match-names, .award-text) b {
+  color: color-mix(in srgb, var(--mc) 36%, var(--text));
 }
 .vote-text span {
   font-size: 13px;
@@ -3962,6 +4050,12 @@ input::placeholder {
 }
 
 @media (hover: none) {
+  .upvote, .card-prog-bump, .card-prog-pill, .tag-editor .chip, .board-tags .chip {
+    min-height: 36px;
+  }
+  .tag-editor input, .prog-box input, .stream-chat .stream-chat-form input {
+    font-size: 16px;
+  }
   .card-actions {
     display: none;
   }
@@ -4274,6 +4368,7 @@ input::placeholder {
 }
 .mystream-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 6px 8px;
@@ -4522,6 +4617,14 @@ input::placeholder {
 }
 .player.is-idle {
   cursor: none;
+}
+.player.is-idle :is(.player-top, .player-bar) {
+  pointer-events: none;
+}
+.player.is-idle :is(.player-top, .player-bar):has(:focus-visible) {
+  opacity: 1;
+  pointer-events: auto;
+  transform: none;
 }
 .player-top,
 .player-bar {
@@ -4778,6 +4881,9 @@ input::placeholder {
 }
 .react-bar {
   display: flex;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
   align-items: center;
   gap: 2px;
   padding: 2px;
@@ -4792,6 +4898,7 @@ input::placeholder {
   background: var(--hover);
 }
 .react-btn {
+  flex: none;
   display: grid;
   place-items: center;
   width: 32px;
@@ -5094,19 +5201,10 @@ input::placeholder {
     font-size: 13px;
     margin-left: 2px;
   }
-  .player-bar .react-bar {
-    min-width: 0;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-  .player-bar .react-bar::-webkit-scrollbar {
-    display: none;
-  }
   .react-btn {
-    width: 28px;
-    height: 28px;
+    width: 34px;
+    height: 34px;
     font-size: 15px;
-    flex: none;
   }
   .pvol input {
     display: none;

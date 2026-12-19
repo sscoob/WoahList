@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { ArrowUpDown, ChevronDown, CircleCheck, CircleDashed, CirclePlay, Dices, ListOrdered, Plus } from "lucide-preact";
+import { ArrowUp, ArrowUpDown, ChevronDown, CircleCheck, CircleDashed, CirclePlay, Dices, ListOrdered, Plus } from "lucide-preact";
 import { openModal, toast, useApp } from "../core/store";
-import { reorderNext, setProgress, setStatus } from "../core/engine";
+import { reorderNext, setProgress, setStatus, toggleVote } from "../core/engine";
 import { CATS, CAT_LABEL, STATUS_INFO, bumpProgress, catOf, colorOf, type Cat, type Status } from "../core/model";
 import type { Item, RoomView } from "../core/crdt";
 import { sfx } from "../core/sfx";
@@ -14,7 +14,35 @@ const MOVE_ICON: Record<Status, typeof ListOrdered> = {
   done: CircleCheck,
 };
 
-type SortKey = "default" | "rating" | "year" | "az";
+type SortKey = "default" | "votes" | "rating" | "year" | "az";
+
+export function VoteButton({ tag, item, view, me, showNames }: {
+  tag: string;
+  item: Item;
+  view: RoomView;
+  me: string;
+  showNames?: boolean;
+}) {
+  if (item.status.st !== "next" && item.status.st !== "backlog") return null;
+  const voted = item.votes.includes(me);
+  const names = item.votes.map((pub) => pub === me ? "You" : view.memberMap.get(pub)?.name ?? "Someone");
+  const label = `${voted ? "Remove vote for" : "Upvote"} ${item.title} · ${names.length ? names.length + " voted: " + names.join(", ") : "No votes yet"}`;
+  const button = (
+    <button type="button" class={cx("chip upvote", voted && "is-on")} aria-pressed={voted} {...tip(label)}
+      onClick={(e) => {
+        e.stopPropagation();
+        toggleVote(tag, item.id);
+      }}>
+      <ArrowUp size={15} />{names.length}
+    </button>
+  );
+  return showNames ? (
+    <div class="sheet-voters">
+      {button}
+      <span>{names.length ? names.join(", ") : "Vote to watch this next"}</span>
+    </div>
+  ) : button;
+}
 
 export function moveItem(tag: string, item: Item, st: Status, from?: Element | null) {
   if (item.status.st === st) return;
@@ -30,6 +58,11 @@ export function moveItem(tag: string, item: Item, st: Status, from?: Element | n
 
 export function Board({ tag, view, status, filter }: { tag: string; view: RoomView; status: Status; filter: string }) {
   const items = view.byStatus[status];
+  const tags = useMemo(() => [...new Set(items.flatMap((i) => i.tags))].sort(), [items]);
+  const [mood, setMood] = useState("");
+  useEffect(() => {
+    if (mood && !tags.includes(mood)) setMood("");
+  }, [tags, mood]);
   const [kind, setKind] = useState<Cat | "all">("all");
   const [sort, setSort] = useState<SortKey>("default");
   const [spotId, setSpotId] = useState<string | null>(null);
@@ -61,14 +94,18 @@ export function Board({ tag, view, status, filter }: { tag: string; view: RoomVi
   const shown = useMemo(() => {
     let list = items;
     if (kind !== "all") list = list.filter((i) => catOf(i) === kind);
-    if (f) list = list.filter((i) => i.title.toLowerCase().includes(f));
+    if (mood) list = list.filter((i) => i.tags.includes(mood));
+    const query = f.replace(/\s+/g, "-");
+    if (f) list = list.filter((i) => i.title.toLowerCase().includes(f) || i.tags.some((t) => t.includes(query)));
     if (sort === "default") return list;
     const copy = [...list];
-    if (sort === "rating") copy.sort((a, b) => (b.avg ?? -999) - (a.avg ?? -999) || a.title.localeCompare(b.title));
+    // Stable sort preserves the original queue or recent order for ties.
+    if (sort === "votes") copy.sort((a, b) => b.votes.length - a.votes.length);
+    else if (sort === "rating") copy.sort((a, b) => (b.avg ?? -999) - (a.avg ?? -999) || a.title.localeCompare(b.title));
     else if (sort === "year") copy.sort((a, b) => (b.year ?? -1) - (a.year ?? -1) || a.title.localeCompare(b.title));
     else if (sort === "az") copy.sort((a, b) => a.title.localeCompare(b.title));
     return copy;
-  }, [items, kind, f, sort]);
+  }, [items, kind, mood, f, sort]);
 
   useFlip(gridRef, shown.map((i) => i.id).join(","));
 
@@ -124,7 +161,7 @@ export function Board({ tag, view, status, filter }: { tag: string; view: RoomVi
     );
   }
 
-  const canDrag = status === "next" && !f && kind === "all" && sort === "default";
+  const canDrag = status === "next" && !f && !mood && kind === "all" && sort === "default";
   const canPick = (status === "next" || status === "backlog") && shown.length >= 2;
   const showTools = items.length >= 2;
 
@@ -186,6 +223,7 @@ export function Board({ tag, view, status, filter }: { tag: string; view: RoomVi
                 }}
               >
                 <option value="default">{status === "next" ? "Queue order" : "Recent"}</option>
+                {(status === "next" || status === "backlog") && <option value="votes">Most voted</option>}
                 <option value="rating">Highest rated</option>
                 <option value="year">Newest year</option>
                 <option value="az">A–Z</option>
@@ -195,14 +233,22 @@ export function Board({ tag, view, status, filter }: { tag: string; view: RoomVi
           </div>
         </div>
       )}
+      {tags.length > 0 && (
+        <div class="chips board-tags" role="group" aria-label="Filter by tag">
+          {tags.map((t) => (
+            <button key={t} class={cx("chip", mood === t && "is-on")} aria-pressed={mood === t}
+              onClick={() => { sfx.tap(); setMood(mood === t ? "" : t); }}>{t}</button>
+          ))}
+        </div>
+      )}
       {!shown.length ? (
         <Empty
           title="No matches"
-          text={f ? `Nothing here matches “${filter}”.` : `No ${CAT_LABEL[kind as Cat].toLowerCase()} titles here.`}
+          text={f ? `Nothing here matches “${filter}”.` : "Try another type or tag."}
         >
-          {kind !== "all" && (
-            <button class="btn btn--ghost btn--sm" onClick={() => setKind("all")}>
-              Show all
+          {(kind !== "all" || mood) && (
+            <button class="btn btn--ghost btn--sm" onClick={() => { setKind("all"); setMood(""); }}>
+              Clear type and tag
             </button>
           )}
         </Empty>
@@ -326,11 +372,20 @@ function Card(props: {
           {mine !== undefined && <span class="card-mine" title="Your rating">You {mine}</span>}
         </div>
         <div class="card-title">{item.title}</div>
+        {item.tags.length > 0 && (
+          <div class="card-tags">
+            {[...item.tags].sort((a, b) => a.length - b.length).slice(0, 2).map((t) => <span key={t}>{t}</span>)}
+            {item.tags.length > 2 && <b>+{item.tags.length - 2}</b>}
+          </div>
+        )}
+      </button>
+      <div class="card-details">
         <div class="card-meta">
           <KindIcon kind={catOf(item)} size={12} />
           <span>{[item.year, CAT_LABEL[catOf(item)]].filter(Boolean).join(" · ")}</span>
         </div>
-      </button>
+        <VoteButton tag={tag} item={item} view={view} me={me} />
+      </div>
       {(item.progress?.at || item.status.st === "watching") && (
         <div class="card-prog">
           {item.progress?.at && (
