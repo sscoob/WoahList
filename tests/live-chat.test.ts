@@ -206,6 +206,31 @@ describe("DataChannel host fan-out, viewer send, and cleanup", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("keeps the host chat when a simultaneous viewing session ends and ignores stale channels", async () => {
+    const video = { stop: vi.fn(), applyConstraints: vi.fn(async () => {}), getSettings: () => ({ height: 1080, width: 1920 }), addEventListener: vi.fn() };
+    const capture = { getTracks: () => [video], getVideoTracks: () => [video], getAudioTracks: () => [] };
+    vi.stubGlobal("navigator", { mediaDevices: { getDisplayMedia: async () => capture } });
+    await streamMod.startStream("room", opts);
+    streamMod.sendStreamChat("host only");
+    const sid = "stream002";
+    app.set({ active: "room", presence: { room: { bobpub01: { at: Date.now(), live: { sid, since: Date.now(), fps: 60, res: "1080" } } } } });
+    streamMod.watch("room", "bobpub01");
+    const old = new MockChannel("chat");
+    const ch = new MockChannel("chat");
+    for (const channel of [old, ch]) pcs[0].dispatchEvent(Object.assign(new Event("datachannel"), { channel }));
+    old.receive(JSON.stringify({ k: "chat", text: "stale" }));
+    ch.receive(JSON.stringify({ k: "chat", text: "viewer only" }));
+    ch.receive(JSON.stringify({ k: "react", emoji: "👏", t: Date.now() + 60000 }));
+    expect(app.get().streamChat.map((m) => [m.text, m.viewer])).toEqual([["host only", false], ["viewer only", true]]);
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(app.get().streamBursts).toHaveLength(0);
+    signals.handle("room", "bobpub01", { k: "bye", sid, vid: app.get().viewing!.vid });
+    expect(app.get().viewing?.chatReady).toBe(false);
+    expect(app.get().streamChat.map((m) => m.text)).toEqual(["host only"]);
+    app.set({ order: [] });
+    expect(app.get()).toMatchObject({ stream: null, viewing: null, streamChat: [] });
+  });
+
   it("viewer receives datachannel chat/reacts, sends over open channel, and clears on leaveWatch", () => {
     const sid = "stream001";
     app.set({

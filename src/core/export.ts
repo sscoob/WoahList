@@ -1,5 +1,5 @@
-import type { RoomView } from "./crdt";
-import { CAT_LABEL, STATUSES, STATUS_INFO, catOf, fmtRating, ratingLabel } from "./model";
+import { shelfItems, type RoomView } from "./crdt";
+import { CAT_LABEL, STATUSES, SHELF_LABEL, SHELF_STATUS_INFO, catOf, fmtRating, ratingLabel } from "./model";
 
 export function exportRoomMarkdown(view: RoomView): string {
   const title = [view.meta?.icon, view.meta?.name || "Watchlist"].filter(Boolean).join(" ");
@@ -15,10 +15,20 @@ export function exportRoomMarkdown(view: RoomView): string {
     return lines.join("\n") + "\n";
   }
 
+  for (const shelf of ["watch", "read"] as const) {
+    const groups = shelfItems(view, shelf);
+    if (!STATUSES.some((st) => groups[st].length)) continue;
+    lines.push("", `## ${SHELF_LABEL[shelf]}`);
+    appendStatuses(lines, view, groups, SHELF_STATUS_INFO[shelf]);
+  }
+  return lines.join("\n") + "\n";
+}
+
+function appendStatuses(lines: string[], view: RoomView, groups: RoomView["byStatus"], info: typeof SHELF_STATUS_INFO.watch) {
   for (const st of STATUSES) {
-    const list = view.byStatus[st];
+    const list = groups[st];
     if (!list.length) continue;
-    lines.push("", `## ${STATUS_INFO[st].label} (${list.length})`, "");
+    lines.push("", `### ${info[st].label} (${list.length})`, "");
     for (const item of list) {
       const cat = CAT_LABEL[catOf(item)];
       const meta = [cat, item.year].filter(Boolean).join(" · ");
@@ -42,8 +52,6 @@ export function exportRoomMarkdown(view: RoomView): string {
       }
     }
   }
-
-  return lines.join("\n") + "\n";
 }
 
 export function exportRoomJson(view: RoomView): string {

@@ -2,13 +2,39 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { ComponentChildren, RefObject } from "preact";
 import { BookImage, BookOpen, BookText, Film, Gamepad2, Shapes, Tv, Video, Sparkles, X } from "lucide-preact";
 import { colorOf, fmtRating, ratingColor, type Cat } from "../core/model";
-import { closeModal } from "../core/store";
+import { closeModal, toast } from "../core/store";
 import { sfx } from "../core/sfx";
 
 export const reduceMotion = () => typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 export function cx(...c: (string | false | null | undefined)[]) {
   return c.filter(Boolean).join(" ");
+}
+
+export async function copyText(value: string) {
+  try {
+    await navigator.clipboard.writeText(value);
+    return true;
+  } catch {
+    const previous = document.activeElement;
+    const field = document.createElement("textarea");
+    try {
+      field.value = value;
+      field.readOnly = true;
+      field.style.position = "fixed";
+      field.style.opacity = "0";
+      document.body.appendChild(field);
+      field.select();
+      if (document.execCommand("copy")) return true;
+    } catch {
+      // The browser can block both clipboard methods.
+    } finally {
+      field.remove();
+      if (previous instanceof HTMLElement) previous.focus({ preventScroll: true });
+    }
+    toast("Couldn't copy. Check your browser's clipboard permission.", { kind: "error" });
+    return false;
+  }
 }
 
 export function initials(name: string) {

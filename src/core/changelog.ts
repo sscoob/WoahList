@@ -1,6 +1,15 @@
 // Newest first. The first note of the current version shows in the "Updated" toast.
 export const CHANGELOG: { version: string; date: string; notes: string[] }[] = [
   {
+    version: "0.7.0",
+    date: "2026-12-19",
+    notes: [
+      "Books, manga and comics now have their own Readlist. Your progress and ratings came along.",
+      "Tap Watch or Read on your phone, or press R to switch lists on your computer.",
+      "Each list has its own Next Up order. Search both from either list.",
+    ],
+  },
+  {
     version: "0.6.0",
     date: "2026-12-19",
     notes: [

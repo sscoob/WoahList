@@ -36,7 +36,7 @@ function cleanChatText(raw: string): string {
   return out.trimEnd();
 }
 
-export function trimStreamMsgs(list: StreamMsg[], max = 60): StreamMsg[] {
+export function trimStreamMsgs<T extends StreamMsg>(list: T[], max = 60): T[] {
   if (max <= 0) return [];
   return list.slice(-max);
 }
@@ -250,12 +250,13 @@ let burstTimer: ReturnType<typeof setTimeout> | undefined;
 
 const randomBurstX = () => 12 + Math.round(Math.random() * 76);
 
-function clearStreamLive() {
-  clearTimeout(burstTimer);
-  burstTimer = undefined;
-  if (app.get().streamChat.length || app.get().streamBursts.length) {
-    app.set({ streamChat: [], streamBursts: [] });
-  }
+// Hosting and watching can overlap, even in different lists. Keep the two chats separate.
+function clearStreamLive(viewer: boolean) {
+  app.set((s) => ({
+    streamChat: s.streamChat.filter((m) => m.viewer !== viewer),
+    streamBursts: s.streamBursts.filter((b) => b.viewer !== viewer),
+  }));
+  scheduleBurstSweep();
 }
 
 function scheduleBurstSweep() {
@@ -275,16 +276,16 @@ function scheduleBurstSweep() {
   }, wait);
 }
 
-function pushChatMsg(msg: StreamMsg, sound: boolean) {
-  app.set((s) => ({ streamChat: trimStreamMsgs([...s.streamChat, msg]) }));
+function pushChatMsg(msg: StreamMsg, sound: boolean, viewer = false) {
+  app.set((s) => ({ streamChat: trimStreamMsgs([...s.streamChat, { ...msg, viewer }]) }));
   const s = app.get();
-  const streamMuted = !!s.viewing && (!!s.settings.smute || s.settings.svol === 0);
+  const streamMuted = viewer && !!s.viewing && (!!s.settings.smute || s.settings.svol === 0);
   if (sound && msg.by !== s.me?.pub && !streamMuted) sfx.tap();
 }
 
-function pushBurst(burst: StreamBurst) {
+function pushBurst(burst: StreamBurst, viewer = false) {
   const cutoff = Date.now() - BURST_TTL;
-  app.set((s) => ({ streamBursts: [...s.streamBursts.filter((b) => b.t > cutoff), burst].slice(-24) }));
+  app.set((s) => ({ streamBursts: [...s.streamBursts.filter((b) => b.t > cutoff), { ...burst, viewer }].slice(-24) }));
   scheduleBurstSweep();
 }
 
@@ -346,7 +347,6 @@ export async function startStream(tag: string, opts: StreamOpts, signal?: AbortS
     return false;
   }
   if (app.get().stream) stopStream(true);
-  clearStreamLive();
   media = m;
   for (const a of m.getAudioTracks()) a.contentHint = "music";
   // The browser's own "Stop sharing" button ends the track.
@@ -372,8 +372,8 @@ export function stopStream(silent = false) {
   peers.clear();
   media?.getTracks().forEach((t) => t.stop());
   media = null;
-  clearStreamLive();
   app.set({ stream: null });
+  clearStreamLive(false);
   if (!silent) sfx.unlive();
   sendPresenceNow();
 }
@@ -446,7 +446,7 @@ async function onJoin(tag: string, from: string, sid: string, vid: string) {
   const existing = peers.get(vid);
   if (existing) {
     // Their join retried: our offer may have been lost on the way.
-    if (existing.offer && !existing.pc.remoteDescription) void sendSignal(tag, { k: "offer", sid, vid, sdp: existing.offer });
+    if (existing.pub === from && existing.offer && !existing.pc.remoteDescription) void sendSignal(tag, { k: "offer", sid, vid, sdp: existing.offer });
     return;
   }
   if (peers.size >= MAX_VIEWERS) return void sendSignal(tag, { k: "full", sid, vid });
@@ -583,7 +583,6 @@ export function watch(tag: string, pub: string) {
   if (!live || !canWatch()) return;
   const cur = app.get().viewing;
   if (cur) leaveWatch(true);
-  clearStreamLive();
   const vid = rid();
   const sid = live.sid;
   const link = newLink((c) => void sendSignal(tag, { k: "ice", sid, vid, c }));
@@ -607,7 +606,7 @@ export function watch(tag: string, pub: string) {
       if (watchChat === ch) setView({ chatReady: false });
     });
     ch.addEventListener("message", (ev) => {
-      if (watchLink !== link || typeof ev.data !== "string") return;
+      if (watchLink !== link || watchChat !== ch || typeof ev.data !== "string") return;
       const pkt = parseChatPacket(ev.data);
       if (!pkt) return;
       const v = app.get().viewing;
@@ -621,18 +620,18 @@ export function watch(tag: string, pub: string) {
           name: member?.name ?? pkt.name ?? "Someone",
           color: member?.color ?? pkt.color ?? 0,
           text: pkt.text,
-          t: pkt.t ?? Date.now(),
+          t: Date.now(),
         };
-        pushChatMsg(msg, true);
+        pushChatMsg(msg, true, true);
       } else {
         const burst: StreamBurst = {
           id: pkt.id ?? rid(),
           by,
           emoji: pkt.emoji,
           x: pkt.x ?? randomBurstX(),
-          t: pkt.t ?? Date.now(),
+          t: Date.now(),
         };
-        pushBurst(burst);
+        pushBurst(burst, true);
       }
     });
   });
@@ -674,7 +673,8 @@ function fail(why: string) {
   const v = app.get().viewing;
   if (!v || v.phase === "ended") return;
   stopWatchLink();
-  setView({ phase: "failed", why });
+  setView({ phase: "failed", why, chatReady: false });
+  clearStreamLive(true);
   sfx.error();
   sendPresenceNow();
 }
@@ -683,7 +683,8 @@ function ended() {
   const v = app.get().viewing;
   if (!v || v.phase === "ended") return;
   stopWatchLink();
-  setView({ phase: "ended" });
+  setView({ phase: "ended", chatReady: false });
+  clearStreamLive(true);
   sfx.unlive();
   sendPresenceNow();
 }
@@ -694,8 +695,8 @@ export function leaveWatch(silent = false) {
   if (typeof document !== "undefined" && document.pictureInPictureElement) void document.exitPictureInPicture().catch(() => {});
   if (watchLink) void sendSignal(v.tag, { k: "bye", sid: v.sid, vid: v.vid });
   stopWatchLink();
-  clearStreamLive();
   app.set({ viewing: null });
+  clearStreamLive(true);
   if (!silent) sfx.close();
   sendPresenceNow();
 }
@@ -929,7 +930,7 @@ export function sendStreamChat(text: string): boolean {
     } catch {
       return false;
     }
-    pushChatMsg(msg, false);
+    pushChatMsg(msg, false, true);
     return true;
   }
   if (s.stream) {
@@ -956,7 +957,7 @@ export function sendStreamReact(emoji: string): boolean {
     } catch {
       return false;
     }
-    pushBurst(burst);
+    pushBurst(burst, true);
     return true;
   }
   if (s.stream) {

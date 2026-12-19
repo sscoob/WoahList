@@ -94,11 +94,15 @@ try {
   await a.locator(".add-tabs .chip", { hasText: "Novels" }).click();
   await resRows(a).first().click();
   await a.getByRole("button", { name: /^Add 4/ }).click();
-  await until(async () => (await a.locator(".grid .card").count()) === 4, 8000, "4 cards");
+  step("Watchlist has only the movie, View opens all three reading titles");
+  await until(async () => (await a.locator(".grid .card").count()) === 1, 8000, "one Watchlist card");
+  if (!/Movie/.test(await a.locator(".card-meta").innerText())) throw new Error("movie missing from Watchlist");
+  await a.locator(".toast", { hasText: "Readlist" }).getByRole("button", { name: "View" }).click();
+  await until(async () => (await a.locator(".grid .card").count()) === 3, 8000, "three Readlist cards");
   await a.waitForTimeout(700);
   const metas = await a.locator(".card-meta").allInnerTexts();
   console.log("  cards:", metas.join(" / "));
-  for (const want of ["Manhwa", "Movie", "Light novel", "Novel"]) if (!metas.some((m) => m.includes(want))) throw new Error("no card labelled " + want);
+  for (const want of ["Manhwa", "Light novel", "Novel"]) if (!metas.some((m) => m.includes(want))) throw new Error("no card labelled " + want);
   await shot(a, "s22-board-types");
 
   step("board filter by type");
@@ -127,6 +131,10 @@ try {
   step("phone layout");
   await a.setViewportSize({ width: 390, height: 844 });
   await a.waitForTimeout(400);
+  await a.locator(".shelf-switch").getByText("Watch").click();
+  await a.locator(".card-meta", { hasText: "Movie" }).waitFor();
+  await a.locator(".shelf-switch").getByText("Read").click();
+  await a.locator(".bnav-btn", { hasText: "Reading" }).waitFor();
   await a.locator(".fab").click().catch(async () => a.getByRole("button", { name: "Add", exact: true }).click());
   await a.getByLabel("Search").fill("tower of god");
   await settle(a);

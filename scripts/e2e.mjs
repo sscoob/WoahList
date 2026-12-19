@@ -58,7 +58,9 @@ try {
   await shot(a, "03-search");
   const rows = a.locator(".res:not(.res--custom):not(.res--skeleton)");
   await rows.nth(0).click();
-  await rows.nth(1).click();
+  await a.getByLabel("Search").fill("Inception");
+  await until(async () => (await a.locator(".res .res-title", { hasText: "Inception" }).count()) >= 1, 20000, "inception");
+  await a.locator(".res:not(.res--custom)", { hasText: "Inception" }).first().click();
   await a.getByLabel("Search").fill("Frieren");
   await until(async () => (await a.locator(".res .res-title", { hasText: "Frieren" }).count()) >= 1, 20000, "frieren");
   await a.locator(".res:not(.res--custom)", { hasText: "Frieren" }).first().click();

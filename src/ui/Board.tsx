@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { ArrowUp, ArrowUpDown, ChevronDown, CircleCheck, CircleDashed, CirclePlay, Dices, ListOrdered, Plus } from "lucide-preact";
-import { openModal, toast, useApp } from "../core/store";
-import { reorderNext, setProgress, setStatus, toggleVote } from "../core/engine";
-import { CATS, CAT_LABEL, STATUS_INFO, bumpProgress, catOf, colorOf, type Cat, type Status } from "../core/model";
-import type { Item, RoomView } from "../core/crdt";
+import { ArrowUp, ArrowUpDown, BookOpen, ChevronDown, CircleCheck, CircleDashed, CirclePlay, Dices, ListOrdered, Plus } from "lucide-preact";
+import { app, channelFor, openModal, toast, useApp } from "../core/store";
+import { getRoom, reorderNext, setProgress, setStatus, toggleVote } from "../core/engine";
+import { CATS, CAT_LABEL, SHELF_STATUS_INFO, shelfOf, type Shelf, bumpProgress, catOf, colorOf, type Cat, type Status } from "../core/model";
+import { shelfItems, type Item, type RoomView } from "../core/crdt";
 import { sfx } from "../core/sfx";
 import { Empty, KindIcon, Poster, RatingChip, centerOf, confetti, cx, reduceMotion, tip, useFlip } from "./common";
 
@@ -26,7 +26,8 @@ export function VoteButton({ tag, item, view, me, showNames }: {
   if (item.status.st !== "next" && item.status.st !== "backlog") return null;
   const voted = item.votes.includes(me);
   const names = item.votes.map((pub) => pub === me ? "You" : view.memberMap.get(pub)?.name ?? "Someone");
-  const label = `${voted ? "Remove vote for" : "Upvote"} ${item.title} · ${names.length ? names.length + " voted: " + names.join(", ") : "No votes yet"}`;
+  const vote = `Vote to ${shelfOf(item)} this next`;
+  const label = `${voted ? "Remove vote for" : vote + " ·"} ${item.title} · ${names.length ? names.length + " voted: " + names.join(", ") : "No votes yet"}`;
   const button = (
     <button type="button" class={cx("chip upvote", voted && "is-on")} aria-pressed={voted} {...tip(label)}
       onClick={(e) => {
@@ -39,7 +40,7 @@ export function VoteButton({ tag, item, view, me, showNames }: {
   return showNames ? (
     <div class="sheet-voters">
       {button}
-      <span>{names.length ? names.join(", ") : "Vote to watch this next"}</span>
+      <span>{names.length ? names.join(", ") : vote}</span>
     </div>
   ) : button;
 }
@@ -56,8 +57,9 @@ export function moveItem(tag: string, item: Item, st: Status, from?: Element | n
   } else sfx.pop();
 }
 
-export function Board({ tag, view, status, filter }: { tag: string; view: RoomView; status: Status; filter: string }) {
-  const items = view.byStatus[status];
+export function Board({ tag, view, shelf, status, filter }: { tag: string; view: RoomView; shelf: Shelf; status: Status; filter: string }) {
+  const items = shelfItems(view, shelf)[status];
+  const info = SHELF_STATUS_INFO[shelf][status];
   const tags = useMemo(() => [...new Set(items.flatMap((i) => i.tags))].sort(), [items]);
   const [mood, setMood] = useState("");
   useEffect(() => {
@@ -133,9 +135,13 @@ export function Board({ tag, view, status, filter }: { tag: string; view: RoomVi
     const end = setTimeout(() => {
       setPicking(false);
       setSpotId(null);
+      const state = app.get();
+      if (state.modal || state.active !== tag || state.channel !== channelFor(shelf, status)) return;
+      const current = getRoom(tag)?.byId.get(winner.id);
+      if (!current || shelfOf(current) !== shelf || current.status.st !== status) return;
       sfx.success();
       openModal({ type: "item", id: winner.id });
-      toast(`Random pick: ${winner.title}`, { kind: "ok" });
+      toast(`Random pick: ${current.title}`, { kind: "ok" });
     }, steps * 75 + 140);
     pickTimers.current.push(end);
   };
@@ -153,7 +159,7 @@ export function Board({ tag, view, status, filter }: { tag: string; view: RoomVi
         </div>
       );
     return (
-      <Empty title={STATUS_INFO[status].label + " is empty"} text={STATUS_INFO[status].empty} face={status === "done" ? "sleepy" : "woah"}>
+      <Empty title={info.label + " is empty"} text={info.empty} face={status === "done" ? "sleepy" : "woah"}>
         <button class="btn btn--primary" onClick={() => openModal({ type: "add" })}>
           <Plus size={18} /> Add something
         </button>
@@ -206,7 +212,7 @@ export function Board({ tag, view, status, filter }: { tag: string; view: RoomVi
           )}
           <div class="board-right">
             {canPick && (
-              <button class="chip chip--pick" disabled={picking} onClick={pickRandom} {...tip("Pick a random title to watch")}>
+              <button class="chip chip--pick" disabled={picking} onClick={pickRandom} {...tip(`Pick a random title to ${shelf}`)}>
                 <Dices size={14} class={cx(picking && "spin")} />
                 Pick one
               </button>
@@ -315,9 +321,6 @@ function Card(props: {
   const count = raters.length;
   const ref = useRef<HTMLDivElement>(null);
   const moving = useRef(false);
-  const moveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-
-  useEffect(() => () => clearTimeout(moveTimer.current), []);
 
   return (
     <div
@@ -422,20 +425,29 @@ function Card(props: {
         {(["next", "watching", "backlog", "done"] as Status[])
           .filter((st) => st !== item.status.st)
           .map((st) => {
-            const I = MOVE_ICON[st];
+            const shelf = shelfOf(item);
+            const I = st === "watching" && shelf === "read" ? BookOpen : MOVE_ICON[st];
             return (
               <button
                 key={st}
                 class={cx("card-act", st === "done" && "card-act--done")}
-                {...tip("Move to " + STATUS_INFO[st].label)}
+                {...tip("Move to " + SHELF_STATUS_INFO[shelf][st].label)}
                 onClick={(e) => {
                   e.stopPropagation();
                   if (moving.current) return;
                   moving.current = true;
                   const el = ref.current;
                   if (el && el.animate && !reduceMotion()) {
-                    el.animate([{ transform: "none", opacity: 1 }, { transform: "scale(.88)", opacity: 0 }], { duration: 180, easing: "ease-in", fill: "forwards" });
-                    moveTimer.current = setTimeout(() => moveItem(tag, item, st), 150);
+                    const exit = el.animate([{ transform: "none", opacity: 1 }, { transform: "scale(.88)", opacity: 0 }], { duration: 180, easing: "ease-in", fill: "forwards" });
+                    // Switching tabs during the animation must not cancel the move.
+                    setTimeout(() => {
+                      const current = getRoom(tag)?.byId.get(item.id);
+                      if (current?.status.st === item.status.st && current.status.at === item.status.at) moveItem(tag, current, st);
+                      else {
+                        exit.cancel();
+                        moving.current = false;
+                      }
+                    }, 150);
                     if (st === "done") {
                       const c = centerOf(el);
                       confetti(c.x, c.y, 14);

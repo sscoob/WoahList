@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Check, Copy, Download, Keyboard, KeyRound, Monitor, Moon, Share, Smartphone, Sun, Upload } from "lucide-preact";
 import { app, closeModal, toast, useApp, type Modal } from "../core/store";
 import type { ThemePref } from "../core/theme";
@@ -25,7 +25,7 @@ import { exportRoomJson, exportRoomMarkdown } from "../core/export";
 import { planImport, type ImportPlan } from "../core/import";
 import { VERSION, applyUpdate } from "../core/update";
 import { sfx } from "../core/sfx";
-import { Avatar, DlgHead, cx, isStandalone } from "./common";
+import { Avatar, copyText, DlgHead, cx, isStandalone } from "./common";
 import { Logo } from "./Logo";
 import { ItemSheet } from "./ItemSheet";
 import { AddDialog } from "./AddDialog";
@@ -54,8 +54,22 @@ export function ModalHost() {
   const [closing, setClosing] = useState(false);
   const [dragY, setDragY] = useState(0);
   const modalRef = useRef<HTMLDivElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
   const swipeRef = useRef<{ y: number; active: boolean } | null>(null);
 
+  useLayoutEffect(() => {
+    if (modal && !shown) opener.current = document.activeElement as HTMLElement;
+    if (!modal && !shown) {
+      opener.current?.focus({ preventScroll: true });
+      opener.current = null;
+    }
+  }, [modal, shown]);
+
+  useLayoutEffect(() => {
+    const root = modalRef.current;
+    if (!root || !shown || root.contains(document.activeElement)) return;
+    (root.querySelector<HTMLElement>("[autofocus]") ?? root).focus({ preventScroll: true });
+  }, [shown]);
   useEffect(() => {
     if (modal) {
       setShown(modal);
@@ -76,6 +90,18 @@ export function ModalHost() {
   useEffect(() => {
     if (!modal) return;
     const onKey = (e: KeyboardEvent) => {
+      const root = modalRef.current;
+      if (e.key === "Tab" && root) {
+        const stops = [...root.querySelectorAll<HTMLElement>("button, input, textarea, select, a[href], [tabindex]")]
+          .filter((el) => el.tabIndex >= 0 && !el.matches(":disabled") && el.getClientRects().length);
+        const first = stops[0] ?? root;
+        const last = stops.at(-1) ?? root;
+        const active = document.activeElement;
+        if (!root.contains(active) || active === root || active === (e.shiftKey ? first : last)) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus();
+        }
+      }
       if (e.key === "Escape") {
         e.preventDefault();
         sfx.close();
@@ -133,6 +159,8 @@ export function ModalHost() {
         class={cx(`modal modal--${size}`, dragY > 0 && "is-swiping")}
         style={dragY > 0 ? { transform: `translateY(${dragY}px)` } : undefined}
         role="dialog"
+        tabIndex={-1}
+        aria-label={shown.type === "item" ? "Title details" : shown.type === "add" ? "Add titles" : "WoahList"}
         aria-modal="true"
         onTouchStart={onTouchStart}
         onTouchMove={onTouchMove}
@@ -268,7 +296,7 @@ function CreateJoin({ joinCode }: { joinCode?: string }) {
 
   return (
     <div class="dlg">
-      <DlgHead title={tab === "create" ? "Start a new list" : "Join a friend's list"} sub={tab === "create" ? "A list is like a server: invite friends, add stuff, rate it." : "Paste the invite link or code they sent you."} />
+      <DlgHead title={tab === "create" ? "Start a new list" : "Join a friend's list"} sub={tab === "create" ? "Invite friends and pick what to watch or read together." : "Paste the invite link or code they sent you."} />
       <div class="tabs">
         <button class={cx("tab", tab === "create" && "is-on")} onClick={() => setTab("create")}>
           Create
@@ -318,16 +346,7 @@ export function CopyField({ value, label }: { value: string; label?: string }) {
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(value);
-    } catch {
-      const ta = document.createElement("textarea");
-      ta.value = value;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand("copy");
-      ta.remove();
-    }
+    if (!await copyText(value)) return;
     setCopied(true);
     sfx.copy();
     clearTimeout(timer.current);
@@ -458,16 +477,7 @@ function ListSettings() {
   const copyMarkdown = async () => {
     if (!view) return;
     const md = exportRoomMarkdown(view);
-    try {
-      await navigator.clipboard.writeText(md);
-    } catch {
-      const ta = document.createElement("textarea");
-      ta.value = md;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand("copy");
-      ta.remove();
-    }
+    if (!await copyText(md)) return;
     sfx.copy();
     setCopiedMd(true);
     clearTimeout(copyTimer.current);
@@ -578,7 +588,7 @@ function SiteDialog({ id }: { id?: string }) {
   };
   return (
     <div class="dlg">
-      <DlgHead title={id ? "Edit site" : "Add a site"} sub="A quick way for everyone to jump to where you watch." />
+      <DlgHead title={id ? "Edit site" : "Add a site"} sub="Save a place to watch or read." />
       <form class="dlg-body" onSubmit={save}>
         <label class="field">
           <span>Link</span>
@@ -828,7 +838,8 @@ function TransferDialog() {
           onClick={async () => {
             if (busy) return;
             setBusy(true);
-            const ok = await importTransfer(input);
+            let reason = "That code doesn't look right.";
+            const ok = await importTransfer(input, (message) => { reason = message; });
             setBusy(false);
             if (ok) {
               sfx.success();
@@ -836,7 +847,7 @@ function TransferDialog() {
               toast("Profile moved to this device", { kind: "ok" });
             } else {
               sfx.error();
-              setErr("That code doesn't look right.");
+              setErr(reason);
             }
           }}
         >
@@ -886,12 +897,13 @@ function InstallHelp() {
 }
 
 const SHORTCUTS: [string[], string][] = [
-  [["Ctrl+K", "/"], "Add a movie, show, anime or link"],
+  [["Ctrl+K", "/"], "Add a title or link"],
   [["Ctrl+V"], "Paste any link directly onto a list"],
   [["Ctrl+F"], "Filter titles in the current view"],
-  [["1 – 4"], "Jump to Next Up, Watching, Not Watched, Finished"],
+  [["1 – 4"], "Switch tabs in the current list"],
+  [["R"], "Switch between Watchlist and Readlist"],
   [["5 – 8"], "Jump to Live, Sites, Activity, People"],
-  [["[", "]"], "Switch between your watchlists"],
+  [["[", "]"], "Switch between your shared lists"],
   [["F", "M"], "Full screen or mute while watching a stream"],
   [["?"], "Open this shortcuts list"],
   [["Esc"], "Close any dialog or panel"],

@@ -1,12 +1,12 @@
 import { Component, type ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Menu, PanelRight, Plus, ScreenShare, ScreenShareOff, Search, UserPlus, Sparkles, WifiOff, X } from "lucide-preact";
-import { app, dismissToast, openModal, useApp, type Channel, type Toast } from "../core/store";
+import { app, channelFor, isBoardChannel, shelfOfChannel, statusOfChannel, TOGETHER, dismissToast, openModal, useApp, type Channel, type Toast } from "../core/store";
 import { cancelParty, go, togglePartyReady } from "../core/engine";
 import { activeParty } from "../core/party";
 import { applyUpdate } from "../core/update";
 import { isLink } from "../core/search";
-import { STATUS_INFO, type Status } from "../core/model";
+import { SHELF_STATUS_INFO, STATUSES } from "../core/model";
 import { sfx } from "../core/sfx";
 import { Rail } from "./Rail";
 import { Sidebar, CHANNEL_ICON, channelLabel } from "./Sidebar";
@@ -54,12 +54,10 @@ class Guard extends Component<{ children: ComponentChildren }, { err: string | n
 
 const CHANNEL_HINT: Record<string, string> = {
   live: "Share your screen in up to 4K at 60 fps. Free.",
-  sites: "Where we watch stuff. One click to jump there.",
+  sites: "Where we watch and read.",
   activity: "Everything that happened in this list.",
   people: "Who's in this list, and who's around right now.",
 };
-
-const KEY_CHANNELS: Channel[] = ["next", "watching", "backlog", "done", "live", "sites", "activity", "people"];
 
 function Shell() {
   const tag = useApp((s) => s.active);
@@ -102,7 +100,7 @@ function Shell() {
         e.preventDefault();
         sfx.open();
         openModal({ type: "add" });
-      } else if (k === "f" && mod && !e.shiftKey && !e.altKey && isStatus(s.channel)) {
+      } else if (k === "f" && mod && !e.shiftKey && !e.altKey && isBoardChannel(s.channel)) {
         e.preventDefault();
         setFilterOpen(true);
         setTimeout(() => filterRef.current?.focus(), 0);
@@ -111,8 +109,13 @@ function Shell() {
           e.preventDefault();
           sfx.open();
           openModal({ type: "shortcuts" });
-        } else if (e.key >= "1" && e.key <= "8") {
-          const nextCh = KEY_CHANNELS[Number(e.key) - 1];
+        } else if (k === "r" && !e.repeat) {
+          e.preventDefault();
+          sfx.tap();
+          go(s.active, channelFor(shelfOfChannel(s.channel) === "watch" ? "read" : "watch", statusOfChannel(s.channel)));
+        } else if (/^[1-8]$/.test(e.key)) {
+          const i = Number(e.key) - 1;
+          const nextCh = i < 4 ? channelFor(shelfOfChannel(s.channel), STATUSES[i]) : TOGETHER[i - 4];
           if (nextCh && nextCh !== s.channel) {
             e.preventDefault();
             sfx.tap();
@@ -203,7 +206,9 @@ function Shell() {
   }
 
   const I = CHANNEL_ICON[channel];
-  const hint = isStatus(channel) ? STATUS_INFO[channel].hint : CHANNEL_HINT[channel];
+  const shelf = shelfOfChannel(channel);
+  const status = statusOfChannel(channel);
+  const hint = isBoardChannel(channel) ? SHELF_STATUS_INFO[shelf][status].hint : CHANNEL_HINT[channel];
   const primary =
     channel === "sites"
       ? { label: "Add site", icon: Plus, run: () => openModal({ type: "site" }) }
@@ -233,11 +238,25 @@ function Shell() {
             <h1>{channelLabel(channel)}</h1>
             <span class="top-hint">{hint}</span>
           </div>
+          {isBoardChannel(channel) && (
+            <div class="shelf-switch only-mobile" role="group" aria-label="Choose a list">
+              {(["watch", "read"] as const).map((option) => (
+                <button key={option} aria-pressed={shelf === option} onClick={() => {
+                  if (option === shelf) return;
+                  sfx.tap();
+                  go(tag, channelFor(option, status));
+                }}>
+                  {option === "watch" ? "Watch" : "Read"}
+                </button>
+              ))}
+            </div>
+          )}
           <div class="top-actions">
-            {isStatus(channel) && (
+            {isBoardChannel(channel) && (
               <div class={cx("filter", (filterOpen || filter) && "is-open")}>
                 <input
                   ref={filterRef}
+                  tabIndex={filterOpen || filter ? 0 : -1}
                   value={filter}
                   placeholder="Filter"
                   aria-label="Filter by title or tag"
@@ -296,8 +315,8 @@ function Shell() {
         </header>
         <Banners />
         <div class="content" key={tag + channel}>
-          {isStatus(channel) ? (
-            <Board key={tag + channel} tag={tag} view={view} status={channel} filter={filter} />
+          {isBoardChannel(channel) ? (
+            <Board key={tag + channel} tag={tag} view={view} shelf={shelf} status={status} filter={filter} />
           ) : channel === "live" ? (
             <StreamStage tag={tag} view={view} />
           ) : channel === "sites" ? (
@@ -422,25 +441,19 @@ function Banners() {
   );
 }
 
-function isStatus(ch: string): ch is Status {
-  return ch === "next" || ch === "watching" || ch === "backlog" || ch === "done";
-}
-
-const MOBILE_TABS: { ch: Channel; label: string }[] = [
-  { ch: "next", label: "Next" },
-  { ch: "watching", label: "Watching" },
-  { ch: "backlog", label: "Later" },
-  { ch: "done", label: "Finished" },
-  { ch: "live", label: "Live" },
-];
-
 function MobileNav({ tag, channel }: { tag: string; channel: Channel }) {
+  const shelf = shelfOfChannel(channel);
+  const tabs: { ch: Channel; label: string }[] = STATUSES.map((st) => ({
+    ch: channelFor(shelf, st),
+    label: st === "backlog" ? "Later" : SHELF_STATUS_INFO[shelf][st].short,
+  }));
+  tabs.push({ ch: "live", label: "Live" });
   const lives = useLives(tag);
   const myLive = useApp((s) => !!s.stream && s.stream.tag === tag);
   const anyLive = myLive || lives.length > 0;
   return (
     <nav class="bnav" aria-label="Quick channels">
-      {MOBILE_TABS.map((t) => {
+      {tabs.map((t) => {
         const I = CHANNEL_ICON[t.ch];
         const on = channel === t.ch;
         return (
@@ -503,11 +516,12 @@ function Toasts() {
 function ToastItem({ t }: { t: Toast }) {
   const [leaving, setLeaving] = useState(false);
   const [hover, setHover] = useState(false);
+  const [focused, setFocused] = useState(false);
   useEffect(() => {
-    if (hover) return;
+    if (hover || focused) return;
     const timer = setTimeout(() => setLeaving(true), t.ms ?? 3500);
     return () => clearTimeout(timer);
-  }, [hover]);
+  }, [hover, focused]);
   useEffect(() => {
     if (!leaving) return;
     const timer = setTimeout(() => dismissToast(t.id), 220);
@@ -516,6 +530,8 @@ function ToastItem({ t }: { t: Toast }) {
   return (
     <div
       class={cx("toast", `toast--${t.kind ?? "info"}`, leaving && "is-leaving")}
+      onFocusIn={() => setFocused(true)}
+      onFocusOut={() => setFocused(false)}
       onPointerEnter={(e) => e.pointerType === "mouse" && setHover(true)}
       onPointerLeave={(e) => e.pointerType === "mouse" && setHover(false)}
     >

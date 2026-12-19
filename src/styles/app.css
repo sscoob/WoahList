@@ -746,7 +746,7 @@ input::placeholder {
   color: var(--faint);
   padding: 16px 8px 6px;
 }
-.chan {
+.channel-row {
   position: relative;
   z-index: 1;
   display: flex;
@@ -763,23 +763,23 @@ input::placeholder {
     color var(--t-fast),
     background var(--t-fast);
 }
-.chan:hover {
+.channel-row:hover {
   color: var(--text);
   background: var(--hover);
 }
-.chan.is-active {
+.channel-row.is-active {
   color: var(--text);
   background: transparent;
   font-weight: 650;
 }
-.chan svg {
+.channel-row svg {
   flex: none;
   transition: transform var(--t) var(--spring);
 }
-.chan:hover svg {
+.channel-row:hover svg {
   transform: scale(1.08);
 }
-.chan.is-active svg {
+.channel-row.is-active svg {
   color: var(--accent-text);
 }
 .chan-label {
@@ -794,7 +794,7 @@ input::placeholder {
   color: var(--faint);
   font-variant-numeric: tabular-nums;
 }
-.chan.is-active .chan-count {
+.channel-row.is-active .chan-count {
   color: var(--muted);
 }
 .chan-badge {
@@ -3747,9 +3747,10 @@ input::placeholder {
 }
 .toast > span:first-child {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+}
+.toast button {
+  flex: none;
 }
 .toast--ok {
   box-shadow:
@@ -3822,6 +3823,17 @@ input::placeholder {
 }
 
 /* ==================== responsive ==================== */
+@media (max-width: 430px) {
+  .top:has(.shelf-switch) .top-title svg {
+    display: none;
+  }
+  .top:has(.shelf-switch) .top-title h1 {
+    font-size: 14px;
+  }
+  .top .shelf-switch button {
+    padding-inline: 7px;
+  }
+}
 @media (max-width: 1199px) {
   .only-wide {
     display: none !important;
@@ -3893,13 +3905,16 @@ input::placeholder {
     inset: 0 auto 0 0;
     z-index: 40;
     transform: translateX(-102%);
-    transition: transform 0.32s var(--ease);
+    visibility: hidden;
+    transition: transform 0.32s var(--ease), visibility 0s 0.32s;
     box-shadow: var(--shadow-drawer);
     padding-top: env(safe-area-inset-top);
     padding-bottom: env(safe-area-inset-bottom);
     background: var(--bg-rail);
   }
   .drawer-open .nav {
+    visibility: visible;
+    transition-delay: 0s;
     transform: none;
   }
   .scrim {
@@ -3928,8 +3943,36 @@ input::placeholder {
   .top-add {
     display: none !important;
   }
+  .shelf-switch {
+    grid-template-columns: 1fr 1fr;
+    padding: 3px;
+    border-radius: 12px;
+    background: var(--bg-input);
+    box-shadow: inset 0 0 0 1px var(--line-strong);
+  }
+  .shelf-switch button {
+    padding: 0 12px;
+    min-height: 36px;
+    font-size: 13px;
+    font-weight: 650;
+    border-radius: 9px;
+    color: var(--muted);
+    transition: background var(--t), color var(--t);
+  }
+  .shelf-switch [aria-pressed="true"] {
+    background: var(--bg-tab-on);
+    box-shadow: var(--shadow-glider);
+    color: var(--accent-text);
+  }
+  .top:has(.filter.is-open) .top-title {
+    display: none;
+  }
+  .top:has(.filter.is-open) .top-actions {
+    margin-left: auto;
+  }
   .filter.is-open input {
-    width: 120px;
+    width: clamp(88px, calc(100vw - 230px), 200px);
+    font-size: 16px;
   }
   .content {
     padding: 16px 14px 128px;
@@ -4008,6 +4051,18 @@ input::placeholder {
     width: 96px;
     height: 144px;
   }
+  .sheet-hero:has(.edit-form) .sheet-poster {
+    display: none;
+  }
+  .sheet-queue-acts .icon-btn {
+    width: 40px;
+    height: 40px;
+    background: var(--bg-elev);
+  }
+  .sheet-queue-acts .link-btn {
+    min-height: 40px;
+    color: var(--accent-text);
+  }
   .sheet-title {
     font-size: 21px;
   }
@@ -4015,14 +4070,26 @@ input::placeholder {
     padding: 4px 16px 18px;
   }
   .seg-btn {
-    font-size: 12px;
+    font-size: clamp(11px, 3.1vw, 12px);
   }
   .add-foot {
     flex-direction: column;
     align-items: stretch;
   }
-  .add-target {
-    overflow: hidden;
+  .add-target > span {
+    display: none;
+  }
+  .add-target .chips {
+    flex: 1;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+  .add-target .chip {
+    flex: 1 auto;
+    justify-content: center;
+    padding-inline: 4px;
+    font-size: clamp(11px, 3.1vw, 12px);
+    min-height: 36px;
   }
   .add-go kbd {
     display: none;
@@ -4039,6 +4106,9 @@ input::placeholder {
   }
   .toasts {
     bottom: calc(144px + env(safe-area-inset-bottom));
+  }
+  body:has(.drawer-open) .toasts {
+    z-index: 38;
   }
   body:has(.modal-root:not(.is-closing)) .toasts {
     top: calc(10px + env(safe-area-inset-top));

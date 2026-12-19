@@ -2,11 +2,11 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { ArrowDown, ArrowUp, ArrowUpToLine, Check, Clock, Copy, ExternalLink, Pencil, Play, Trash, X } from "lucide-preact";
 import { closeModal, toast, useApp } from "../core/store";
 import { editItem, moveInNext, moveToTop, rate, removeItem, restoreItem, setProgress, setTags, setTake, setWatching, startParty } from "../core/engine";
-import { CATS, CAT_LABEL, MAX_TAGS, STATUSES, STATUS_INFO, bumpProgress, catOf, colorOf, isReading, normalizeTags, ratingLabel, splitCat, type Cat, type Fmt, type Kind, type ProgressVal, type Status } from "../core/model";
-import { safeUrl } from "../core/crdt";
+import { CATS, CAT_LABEL, MAX_TAGS, STATUSES, SHELF_LABEL, SHELF_STATUS_INFO, shelfOf, bumpProgress, catOf, colorOf, isReading, normalizeTags, ratingLabel, splitCat, type Cat, type Fmt, type Kind, type ProgressVal, type Status } from "../core/model";
+import { safeUrl, shelfItems } from "../core/crdt";
 import { prettyHost, siteSearchUrl } from "../core/search";
 import { sfx } from "../core/sfx";
-import { Avatar, Poster, RatingChip, KindIcon, cx, timeAgo, tip, useActiveRect } from "./common";
+import { Avatar, copyText, Poster, RatingChip, KindIcon, cx, timeAgo, tip, useActiveRect } from "./common";
 import { RatingSlider } from "./RatingSlider";
 import { moveItem, VoteButton } from "./Board";
 
@@ -94,25 +94,19 @@ export function ItemSheet({ id }: { id: string }) {
   const mover = view.memberMap.get(item.statusBy);
   const progBy = item.progressBy ? view.memberMap.get(item.progressBy) : undefined;
   const sites = view.sites;
-  const nextList = view.byStatus.next;
+  const shelf = shelfOf(item);
+  const reading = shelf === "read";
+  const info = SHELF_STATUS_INFO[shelf];
+  const nextList = shelfItems(view, shelf).next;
   const nextIdx = item.status.st === "next" ? nextList.findIndex((x) => x.id === item.id) : -1;
 
   const open = (url: string) => {
-    setWatching(item.title);
+    if (!reading) setWatching(item.title);
     window.open(url, "_blank", "noopener,noreferrer");
   };
 
   const copyTitle = async () => {
-    try {
-      await navigator.clipboard.writeText(item.title);
-    } catch {
-      const ta = document.createElement("textarea");
-      ta.value = item.title;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand("copy");
-      ta.remove();
-    }
+    if (!await copyText(item.title)) return;
     sfx.copy();
     setCopiedTitle(true);
     clearTimeout(copyTimer.current);
@@ -144,6 +138,11 @@ export function ItemSheet({ id }: { id: string }) {
                 setEditing(false);
                 if (patch) {
                   editItem(tag, item, patch);
+                  const destination = shelfOf(patch);
+                  if (shelf !== destination) {
+                    setPartyOpen(false);
+                    toast(`Moved ${patch.title} to ${SHELF_LABEL[destination]} · ${SHELF_STATUS_INFO[destination][item.status.st].label}`, { kind: "ok" });
+                  }
                   sfx.success();
                 }
               }}
@@ -166,7 +165,7 @@ export function ItemSheet({ id }: { id: string }) {
                 <button class="btn btn--ghost btn--sm" onClick={() => setEditing(true)}>
                   <Pencil size={14} /> Edit
                 </button>
-                <button
+                {!reading && <button
                   class={cx("btn btn--sm", partyOpen ? "btn--primary" : "btn--ghost")}
                   onClick={() => {
                     sfx.tap();
@@ -174,12 +173,12 @@ export function ItemSheet({ id }: { id: string }) {
                   }}
                 >
                   <Clock size={14} /> Watch party
-                </button>
+                </button>}
                 <button class="icon-btn sheet-copy" onClick={() => void copyTitle()} {...tip(copiedTitle ? "Copied!" : "Copy title")}>
                   {copiedTitle ? <Check size={15} /> : <Copy size={15} />}
                 </button>
               </div>
-              {partyOpen && (
+              {!reading && partyOpen && (
                 <div class="party-pick" role="group" aria-label="Start a watch party">
                   <span class="party-pick-label">Start:</span>
                   {[
@@ -224,15 +223,15 @@ export function ItemSheet({ id }: { id: string }) {
               class={cx("seg-btn", item.status.st === st && "is-active", st === "done" && "seg-btn--done")}
               onClick={(e) => moveItem(tag, item, st, e.currentTarget)}
             >
-              {STATUS_INFO[st].short}
+              {info[st].label}
             </button>
           ))}
         </div>
         <div class="sheet-moved">
           <VoteButton tag={tag} item={item} view={view} me={me.pub} showNames />
           <span>
-            {STATUS_INFO[item.status.st].label}
-            {nextIdx >= 0 && nextList.length > 1 ? ` #${nextIdx + 1} of ${nextList.length}` : ""} · moved by {mover?.name ?? "someone"} {timeAgo(item.status.at)}
+            {info[item.status.st].label}
+            {nextIdx >= 0 ? ` #${nextIdx + 1} of ${nextList.length}` : ""} · moved by {mover?.name ?? "someone"} {timeAgo(item.status.at)}
           </span>
           {nextIdx >= 0 && nextList.length > 1 && (
             <span class="sheet-queue-acts">
@@ -244,7 +243,7 @@ export function ItemSheet({ id }: { id: string }) {
                     sfx.pop();
                   }}
                 >
-                  <ArrowUpToLine size={13} /> Watch this first
+                  <ArrowUpToLine size={13} /> {reading ? "Read" : "Watch"} this first
                 </button>
               )}
               <button
@@ -304,7 +303,7 @@ export function ItemSheet({ id }: { id: string }) {
           />
           {myRating !== null && item.status.st !== "done" && (
             <button class="hint-btn" onClick={(e) => moveItem(tag, item, "done", e.currentTarget)}>
-              Rated it? Mark as Finished
+              {reading ? "Read" : "Rated"} it? Mark as Finished
             </button>
           )}
         </section>
@@ -339,10 +338,10 @@ export function ItemSheet({ id }: { id: string }) {
 
         {sites.length > 0 && (
           <section class="sheet-sec">
-            <h4>{isReading(catOf(item)) ? "Read on" : "Watch on"}</h4>
+            <h4>{reading ? "Read on" : "Watch on"}</h4>
             <div class="site-chips">
               {sites.map((s) => {
-                const target = siteSearchUrl(s.url, item.title, isReading(catOf(item)));
+                const target = siteSearchUrl(s.url, item.title, reading);
                 return (
                   <button
                     key={s.id}

@@ -208,7 +208,7 @@ export function StatsPanel({ view }: { view: RoomView }) {
       {topCats.length > 0 && (
         <section class="stats-card" style={{ "--i": 5 }}>
           <div class="stats-head">
-            <h3>What you watch</h3>
+            <h3>What you watch and read</h3>
             <span class="muted small">{stats.totalItems} total</span>
           </div>
           <div class="cat-bars">

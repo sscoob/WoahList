@@ -3,7 +3,7 @@ import { Pencil, Plus, RotateCcw, UserPlus } from "lucide-preact";
 import { isOnline, openModal, toast, useApp } from "../core/store";
 import { go, restoreItem, saveSite } from "../core/engine";
 import { watch } from "../core/stream";
-import { STATUS_INFO, colorOf, ratingLabel } from "../core/model";
+import { SHELF_STATUS_INFO, colorOf, ratingLabel } from "../core/model";
 import type { Act, RoomView, MemberView } from "../core/crdt";
 import { prettyHost } from "../core/search";
 import { sfx } from "../core/sfx";
@@ -31,7 +31,7 @@ export function Sites({ tag, view }: { tag: string; view: RoomView }) {
   return (
     <div class="sites-wrap">
       {view.sites.length === 0 && (
-        <Empty title="Your quick-jump sites" text="Save the places you watch stuff, so everyone can jump straight there." face="happy" />
+        <Empty title="Your quick-jump sites" text="Save places to watch and read together." face="happy" />
       )}
       <div class="sites" ref={gridRef}>
         {view.sites.map((s, i) => (
@@ -93,7 +93,7 @@ function actText(a: Act, view: RoomView) {
     case "added":
       return <>added {title(a, view)}</>;
     case "moved":
-      return a.status === "done" ? <>finished {title(a, view)}</> : a.status === "watching" ? <>started watching {title(a, view)}</> : <>moved {title(a, view)} to {STATUS_INFO[a.status!].label}</>;
+      return a.status === "done" ? <>finished {title(a, view)}</> : a.status === "watching" && a.shelf === "watch" ? <>started watching {title(a, view)}</> : <>moved {title(a, view)} to {SHELF_STATUS_INFO[a.shelf ?? "watch"][a.status!].label}</>;
     case "rated":
       return <>rated {title(a, view)}</>;
     case "take":
@@ -199,7 +199,7 @@ export function People({ tag, view, compact = false }: { tag: string; view: Room
   const presence = useApp((s) => s.presence[tag]);
   const me = useApp((s) => s.me);
   const now = useApp((s) => s.tick);
-  const watching = useApp((s) => (s.watching && s.watching.until > s.tick ? s.watching.title : undefined));
+  const watching = useApp((s) => (s.watching?.tag === tag && s.watching.until > s.tick ? s.watching.title : undefined));
   const streamSid = useApp((s) => (s.stream?.tag === tag ? s.stream.sid : undefined));
   const viewingSid = useApp((s) => (s.viewing?.tag === tag && s.viewing.phase !== "ended" && s.viewing.phase !== "failed" ? s.viewing.sid : undefined));
   const members = view.members.filter((m) => !m.left);

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   ArrowLeft,
   ArrowUp,
@@ -44,6 +44,7 @@ import {
   viewerStats,
   watch,
   type Stats,
+  type StreamMsg,
 } from "../core/stream";
 import { Avatar, DlgHead, Empty, cx, tip } from "./common";
 
@@ -153,8 +154,8 @@ function StreamVideo(props: { src: MediaStream | null; rev?: number; muted?: boo
 }
 
 // ---------- chat & reactions ----------
-function StreamBursts() {
-  const bursts = useApp((s) => s.streamBursts);
+function StreamBursts({ viewer = false }: { viewer?: boolean }) {
+  const bursts = useApp((s) => s.streamBursts).filter((b) => b.viewer === viewer);
   if (!bursts.length) return null;
   return (
     <div class="stream-bursts" aria-hidden="true">
@@ -204,8 +205,7 @@ function ChatToggle({ open, unread, onClick, variant = "player" }: { open: boole
   );
 }
 
-function StreamChat({ canSend, onClose }: { canSend: boolean; onClose: () => void }) {
-  const msgs = useApp((s) => s.streamChat);
+function StreamChat({ msgs, canSend, onClose }: { msgs: StreamMsg[]; canSend: boolean; onClose: () => void }) {
   const [text, setText] = useState("");
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -272,7 +272,9 @@ function StreamChat({ canSend, onClose }: { canSend: boolean; onClose: () => voi
 export function StreamStage({ tag, view }: { tag: string; view: RoomView }) {
   const stream = useApp((s) => s.stream);
   const viewing = useApp((s) => s.viewing);
-  const streamChat = useApp((s) => s.streamChat);
+  const messages = useApp((s) => s.streamChat);
+  const viewer = viewing?.tag === tag;
+  const streamChat = useMemo(() => messages.filter((m) => m.viewer === viewer), [messages, viewer]);
   const me = useApp((s) => s.me?.pub);
   const lives = useLives(tag);
   const now = useClock(1000);
@@ -309,7 +311,7 @@ export function StreamStage({ tag, view }: { tag: string; view: RoomView }) {
     return (
       <div class={cx("stream-stage", chatOpen && "has-chat")}>
         <Player chatOpen={chatOpen} unread={unread} onToggleChat={toggleChat} />
-        {chatOpen && <StreamChat canSend={!!viewing.chatReady && viewing.phase === "live"} onClose={() => setChatOpen(false)} />}
+        {chatOpen && <StreamChat key={viewing.vid} msgs={streamChat} canSend={!!viewing.chatReady && viewing.phase === "live"} onClose={() => setChatOpen(false)} />}
       </div>
     );
   }
@@ -376,7 +378,7 @@ export function StreamStage({ tag, view }: { tag: string; view: RoomView }) {
   return (
     <div class={cx("stage-wrap", chatOpen && "has-chat")}>
       {stageBody}
-      {chatOpen && <StreamChat canSend onClose={() => setChatOpen(false)} />}
+      {chatOpen && <StreamChat key={stream.sid} msgs={streamChat} canSend onClose={() => setChatOpen(false)} />}
     </div>
   );
 }
@@ -714,7 +716,7 @@ function Player({ chatOpen, unread, onToggleChat }: { chatOpen: boolean; unread:
       onDblClick={(e) => (e.target as HTMLElement).closest(".player-bar, .player-top") || toggleFull()}
     >
       <StreamVideo src={remoteMedia()} rev={viewing.rev} muted={muted} volume={vol} videoRef={videoRef} onBlocked={() => setBlocked(true)} />
-      <StreamBursts />
+      <StreamBursts viewer />
 
       {phase !== "live" && (
         <div class="player-state">

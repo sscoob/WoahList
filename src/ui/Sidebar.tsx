@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
   Activity,
+  BookOpen,
   ChevronDown,
   CircleCheck,
   CircleDashed,
@@ -19,9 +20,10 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-preact";
-import { isOnline, openModal, useApp, type Channel } from "../core/store";
+import { channelFor, shelfOfChannel, statusOfChannel, isOnline, openModal, useApp, type Channel } from "../core/store";
 import { go, setWatching, unreadCount, updateSettings } from "../core/engine";
-import { colorOf, STATUS_INFO } from "../core/model";
+import { colorOf, SHELF_LABEL, SHELF_STATUS_INFO, STATUSES } from "../core/model";
+import { shelfItems } from "../core/crdt";
 import { sfx } from "../core/sfx";
 import { Avatar, cx, tip, useActiveRect } from "./common";
 import { promptInstall } from "./install";
@@ -33,6 +35,10 @@ export const CHANNEL_ICON: Record<Channel, typeof Activity> = {
   watching: CirclePlay,
   backlog: CircleDashed,
   done: CircleCheck,
+  "read-next": ListOrdered,
+  "read-watching": BookOpen,
+  "read-backlog": CircleDashed,
+  "read-done": CircleCheck,
   live: MonitorPlay,
   sites: Link,
   activity: Activity,
@@ -44,7 +50,7 @@ export function channelLabel(ch: Channel) {
   if (ch === "activity") return "Activity";
   if (ch === "people") return "People";
   if (ch === "live") return "Live";
-  return STATUS_INFO[ch].label;
+  return SHELF_STATUS_INFO[shelfOfChannel(ch)][statusOfChannel(ch)].label;
 }
 
 export function Sidebar() {
@@ -59,7 +65,10 @@ export function Sidebar() {
   const listRef = useRef<HTMLDivElement>(null);
   const lives = useLives(tag);
   const myLive = useApp((s) => !!s.stream && s.stream.tag === s.active);
-  const bar = useActiveRect(listRef, ".chan.is-active", [channel, tag, view ? 1 : 0, lives.length, myLive]);
+  const bar = useActiveRect(listRef, ".channel-row.is-active", [channel, tag, view ? 1 : 0, lives.length, myLive]);
+  useEffect(() => {
+    listRef.current?.querySelector(".channel-row.is-active")?.scrollIntoView({ block: "nearest" });
+  }, [channel, tag]);
 
   if (!tag) return <aside class="sidebar sidebar--empty" />;
 
@@ -74,7 +83,9 @@ export function Sidebar() {
     return (
       <button
         key={ch}
-        class={cx("chan", channel === ch && "is-active")}
+        class={cx("channel-row", shelfOfChannel(ch) === "read" ? "read-chan" : "chan", channel === ch && "is-active")}
+        data-channel={ch}
+        aria-current={channel === ch ? "page" : undefined}
         onClick={() => {
           if (channel !== ch) sfx.tap();
           go(tag, ch);
@@ -104,11 +115,12 @@ export function Sidebar() {
 
       <div class="side-scroll" ref={listRef}>
         {bar && <span class="chan-bar" style={{ transform: `translateY(${bar.top}px)`, height: `${bar.height}px` }} />}
-        <div class="side-cat">Watchlist</div>
-        {row("next", view?.byStatus.next.length)}
-        {row("watching", view?.byStatus.watching.length)}
-        {row("backlog", view?.byStatus.backlog.length)}
-        {row("done", view?.byStatus.done.length)}
+        {(["watch", "read"] as const).map((shelf) => (
+          <div key={shelf} role="group" aria-label={SHELF_LABEL[shelf]}>
+            <div class="side-cat">{SHELF_LABEL[shelf]}</div>
+            {STATUSES.map((st) => row(channelFor(shelf, st), view && shelfItems(view, shelf)[st].length))}
+          </div>
+        ))}
         <div class="side-cat">Together</div>
         {row("live")}
         {(myLive || lives.length > 0) && (
@@ -207,7 +219,7 @@ function InstallCard() {
 export function UserPanel() {
   const me = useApp((s) => s.me);
   const sound = useApp((s) => s.settings.sound);
-  const watching = useApp((s) => (s.watching && s.watching.until > s.tick ? s.watching : null));
+  const watching = useApp((s) => (s.watching?.tag === s.active && s.watching.until > s.tick ? s.watching : null));
   const stream = useApp((s) => s.stream);
   const active = useApp((s) => s.active);
   if (!me) return null;

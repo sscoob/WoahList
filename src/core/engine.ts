@@ -2,11 +2,12 @@
 import { generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import { hex, unhex, importKey, sealJson, openJson, hash36, randomBytes } from "./crypto";
 import { decodeCode, decodeTransfer, encodeCode, encodeTransfer, newSecret, roomKeys } from "./invite";
-import { computeNextOrder, deriveView, putWinner, sanitizeRegs, cleanValue, type RoomView, type Item } from "./crdt";
+import { computeNextOrder, deriveView, putWinner, sanitizeRegs, cleanValue, shelfItems, type RoomView, type Item } from "./crdt";
+import { shelfOf } from "./model";
 import type { ItemBase, Meta, ProgressVal, Regs, Status, Winner, Member } from "./model";
 import * as relay from "./relay";
 import type { Event } from "./relay";
-import { app, toast, isOnline, type Channel, type Me, type Settings, type Presence } from "./store";
+import { app, toast, isOnline, isBoardChannel, TOGETHER, type Channel, type Me, type Settings, type Presence } from "./store";
 import { sameWork, type Result } from "./search";
 import { missingFrom, type ImportPlan } from "./import";
 import { activeParty, countdownText, isPartyActive, type PartyPing } from "./party";
@@ -108,7 +109,12 @@ let me: Me | null = null;
 let sk: Uint8Array | null = null;
 let lastT = 0;
 
-export const getRoom = (tag: string | null) => (tag ? rooms.get(tag)?.view ?? null : null);
+// Actions must see relay edits even during the short delay before the next render.
+export function getRoom(tag: string | null) {
+  const rt = tag ? rooms.get(tag) : null;
+  if (rt?.recomputeTimer) publishView(rt.data.tag);
+  return rt?.view ?? null;
+}
 export const myPub = () => me?.pub ?? "";
 
 function computeView(rt: Rt) {
@@ -121,6 +127,8 @@ function computeView(rt: Rt) {
 function publishView(tag: string) {
   const rt = rooms.get(tag);
   if (!rt) return;
+  clearTimeout(rt.recomputeTimer);
+  rt.recomputeTimer = undefined;
   computeView(rt);
   let readChanged = false;
   app.set((s) => {
@@ -454,7 +462,7 @@ async function ingestPresence(rt: Rt, ev: Event) {
   const tag = rt.data.tag;
   if (!p || typeof p !== "object" || rooms.get(tag) !== rt) return;
   const prev = app.get().presence[tag]?.[ev.pubkey];
-  const ts = typeof p.ts === "number" && Number.isFinite(p.ts) && p.ts > 0 ? p.ts : undefined;
+  const ts = typeof p.ts === "number" && Number.isFinite(p.ts) && p.ts > 0 && p.ts <= Date.now() + 300_000 ? p.ts : undefined;
   // Presence events can arrive late, twice (several relays), or within the same second: never let an older one win.
   if (prev) {
     if (ts !== undefined && prev.ts !== undefined) {
@@ -464,7 +472,8 @@ async function ingestPresence(rt: Rt, ev: Event) {
     }
   }
   const nowMs = Date.now();
-  const pres: Presence = { at: nowMs, ca: ev.created_at, ...(ts !== undefined ? { ts } : {}) };
+  const pres: Presence = { at: Math.min(nowMs, ev.created_at * 1000 + 999), ca: ev.created_at, ...(ts !== undefined ? { ts } : {}) };
+  if (!isOnline(pres, nowMs)) return;
   if (typeof p.w === "string" && p.w) pres.w = p.w.slice(0, 200);
   if (p.off === true) pres.off = true;
   const live = p.live as Record<string, unknown> | undefined;
@@ -506,6 +515,12 @@ async function ingestPresence(rt: Rt, ev: Event) {
           action: {
             label: "I'm in!",
             run: () => {
+              const s = app.get();
+              const current = activeParty(s.presence[tag], s.party[tag], s.partyReady[tag], myPub(), Date.now());
+              if (!rooms.has(tag) || current?.party.id !== partyId) {
+                toast("That watch party has ended.");
+                return;
+              }
               if (app.get().partyReady[tag] !== partyId) togglePartyReady(tag, partyId);
               if (app.get().active !== tag) go(tag);
             },
@@ -616,9 +631,9 @@ async function sendPresence(off = false) {
   const st = app.get();
   const now = Date.now();
   const ts = (lastPresTs = Math.max(now, lastPresTs + 1));
-  const w = st.watching && st.watching.until > now ? st.watching.title : undefined;
   for (const rt of [...rooms.values()]) {
     const tag = rt.data.tag;
+    const w = st.watching?.tag === tag && st.watching.until > now ? st.watching.title : undefined;
     const s = st.stream?.tag === tag ? st.stream : null;
     const live = s ? { sid: s.sid, res: s.label, fps: s.opts.fps, since: s.since, a: s.hasAudio } : undefined;
     const v = st.viewing?.tag === tag && st.viewing.phase !== "ended" && st.viewing.phase !== "failed" ? st.viewing.sid : undefined;
@@ -639,7 +654,8 @@ export function sendPresenceNow() {
 }
 
 export function setWatching(title: string | null) {
-  app.set({ watching: title ? { title, until: Date.now() + 3 * 3600_000 } : null });
+  const tag = app.get().active;
+  app.set({ watching: tag && title ? { tag, title, until: Date.now() + 3 * 3600_000 } : null });
   void sendPresence();
 }
 
@@ -728,10 +744,10 @@ export async function boot() {
   for (const tag of order) views[tag] = rooms.get(tag)!.view;
 
   const pendingJoin = readJoinFromHash();
-  app.set({ me, order, views, boot: me ? "ready" : "onboard", pendingJoin: me ? null : pendingJoin,
-    modal: me && pendingJoin ? { type: "join", code: pendingJoin } : null });
+  app.set({ me, order, views, boot: me ? "ready" : "onboard", pendingJoin: me ? null : pendingJoin });
   routeFromHash();
   if (!app.get().active && order.length) go(order[0], "next");
+  if (me && pendingJoin) app.set({ modal: { type: "join", code: pendingJoin } });
 
   relay.warmUp();
   resubscribe();
@@ -825,12 +841,29 @@ async function refreshRoomList() {
     return;
   }
   for (const tag of [...rooms.keys()]) if (!order.includes(tag)) disposeRoom(tag);
-  const views: Record<string, RoomView> = {};
-  for (const tag of order) views[tag] = rooms.get(tag)!.view;
   const active = app.get().active;
-  app.set({ order, views, active: active && order.includes(active) ? active : order[0] ?? null });
+  applyRoomOrder(order);
   if (active !== app.get().active) go(app.get().active);
   resubscribe();
+}
+
+// Apply identical cleanup whether we left here or in a different tab.
+function applyRoomOrder(order: string[]) {
+  const keep = new Set(order);
+  const remaining = <T>(values: Record<string, T>): Record<string, T> =>
+    Object.fromEntries(Object.entries(values).filter(([tag]) => keep.has(tag)));
+  const views = Object.fromEntries(order.map((tag) => [tag, rooms.get(tag)!.view]));
+  app.set((s) => ({
+    order, views,
+    active: s.active && keep.has(s.active) ? s.active : order[0] ?? null,
+    ...(s.active && !keep.has(s.active) ? { modal: null, drawer: false } : {}),
+    watching: s.watching && keep.has(s.watching.tag) ? s.watching : null,
+    presence: remaining(s.presence),
+    synced: remaining(s.synced),
+    party: remaining(s.party),
+    partyReady: remaining(s.partyReady),
+    lastRead: remaining(s.lastRead),
+  }));
 }
 
 // ---------- identity ----------
@@ -865,7 +898,7 @@ export function exportTransfer(): string {
   return encodeTransfer({ sk: me.sk, name: me.name, color: me.color, codes });
 }
 
-export async function importTransfer(text: string): Promise<boolean> {
+export async function importTransfer(text: string, onBlocked?: (reason: string) => void): Promise<boolean> {
   const o = decodeTransfer(text);
   if (!o) return false;
   try {
@@ -874,6 +907,10 @@ export async function importTransfer(text: string): Promise<boolean> {
     const nextPub = getPublicKey(nextSk);
     // Switching profiles on a device that already had lists: clear the old profile's local rooms first.
     if (prevPub && prevPub !== nextPub) {
+      if ([...rooms.values()].some((rt) => hasUnpublishedLocal(rt, prevPub))) {
+        onBlocked?.("Some changes are only on this device. Wait for them to sync before switching profiles.");
+        return false;
+      }
       for (const tag of [...rooms.keys()]) {
         disposeRoom(tag);
         try {
@@ -882,7 +919,7 @@ export async function importTransfer(text: string): Promise<boolean> {
           /* ignore */
         }
       }
-      app.set({ order: [], views: {}, synced: {}, presence: {}, lastRead: {}, party: {}, partyReady: {}, active: null });
+      app.set({ order: [], views: {}, synced: {}, presence: {}, lastRead: {}, party: {}, partyReady: {}, active: null, watching: null });
       save(LS.read, {});
       save(LS.rooms, []);
       resubscribe();
@@ -972,22 +1009,7 @@ export async function leaveRoom(tag: string) {
   } catch {
     /* ignore */
   }
-  app.set((s) => {
-    const order = s.order.filter((t) => t !== tag);
-    const views = { ...s.views };
-    const synced = { ...s.synced };
-    const presence = { ...s.presence };
-    const lastRead = { ...s.lastRead };
-    const party = { ...s.party };
-    const partyReady = { ...s.partyReady };
-    delete views[tag];
-    delete synced[tag];
-    delete presence[tag];
-    delete lastRead[tag];
-    delete party[tag];
-    delete partyReady[tag];
-    return { order, views, synced, presence, lastRead, party, partyReady, active: s.active === tag ? order[0] ?? null : s.active, modal: null };
-  });
+  applyRoomOrder(app.get().order.filter((t) => t !== tag));
   save(LS.read, app.get().lastRead);
   saveRoomList({ remove: rt.data.code });
   resubscribe();
@@ -1016,8 +1038,7 @@ export function codeOf(tag: string) {
 export function importBackup(tag: string, preview: ImportPlan) {
   const rt = rooms.get(tag);
   if (!rt || !me) throw new Error("Open the list again to import your backup.");
-  if (rt.recomputeTimer) computeView(rt);
-  const { items, sites } = missingFrom(rt.view, preview);
+  const { items, sites } = missingFrom(getRoom(tag)!, preview);
   const entries: [string, unknown][] = [];
   const now = Date.now();
   let q = Math.max(now, rt.view.byStatus.next.at(-1)?.status.q ?? 0);
@@ -1039,7 +1060,7 @@ export function addResults(tag: string, results: Result[], st: Status): number {
   if (!rt || !me) return 0;
   const now = Date.now();
   const entries: [string, unknown][] = [];
-  const accepted = freshResults(rt.view, results);
+  const accepted = freshResults(getRoom(tag)!, results);
   accepted.forEach((r, i) => {
     const base: ItemBase = { title: r.title, kind: r.kind, by: me!.pub, at: now + i };
     if (r.kind === "book" && r.fmt) base.fmt = r.fmt;
@@ -1104,7 +1125,8 @@ export function moveToTop(tag: string, id: string) {
   const view = getRoom(tag);
   const item = view?.byId.get(id);
   if (!view || !item) return;
-  const first = view.byStatus.next[0];
+  const first = shelfItems(view, shelfOf(item)).next[0];
+  if (first?.id === id) return;
   const q = first ? first.status.q - 1 : Date.now();
   write(tag, [["s:" + id, { st: "next", at: item.status.st === "next" ? item.status.at : Date.now(), q }]]);
 }
@@ -1112,9 +1134,10 @@ export function moveToTop(tag: string, id: string) {
 /** Drag reorder inside Next Up: put `id` right before `beforeId` (or at the end). */
 export function reorderNext(tag: string, id: string, beforeId: string | null) {
   const view = getRoom(tag);
-  if (!view || !view.byId.has(id)) return;
+  const item = view?.byId.get(id);
+  if (!view || !item || item.status.st !== "next") return;
   const updates = computeNextOrder(
-    view.byStatus.next.map((x) => ({ id: x.id, q: x.status.q })),
+    shelfItems(view, shelfOf(item)).next.map((x) => ({ id: x.id, q: x.status.q })),
     id,
     beforeId,
   );
@@ -1128,8 +1151,9 @@ export function reorderNext(tag: string, id: string, beforeId: string | null) {
 /** Moves an item one slot earlier (-1) or later (+1) inside Next Up (handy on phones and keyboard). */
 export function moveInNext(tag: string, id: string, delta: -1 | 1) {
   const view = getRoom(tag);
-  if (!view) return;
-  const list = view.byStatus.next;
+  const item = view?.byId.get(id);
+  if (!view || !item) return;
+  const list = shelfItems(view, shelfOf(item)).next;
   const idx = list.findIndex((x) => x.id === id);
   if (idx < 0) return;
   const to = idx + delta;
@@ -1206,7 +1230,6 @@ export function unreadCount(view: RoomView | undefined, lastRead: number, mePub:
 }
 
 // ---------- routing ----------
-const CHANNELS: Channel[] = ["next", "watching", "backlog", "done", "live", "sites", "activity", "people"];
 
 function setHash(path: string) {
   const want = "#" + path;
@@ -1223,8 +1246,9 @@ function readJoinFromHash(): string | null {
 }
 
 export function go(tag: string | null, channel?: Channel) {
+  if (tag && !rooms.has(tag)) return;
   const ch = channel ?? app.get().channel;
-  app.set({ active: tag, channel: ch, drawer: false });
+  app.set({ active: tag, channel: ch, drawer: false, modal: null });
   if (tag) {
     setHash(`/l/${tag}/${ch}`);
     markRead(tag);
@@ -1232,10 +1256,10 @@ export function go(tag: string | null, channel?: Channel) {
 }
 
 function routeFromHash() {
-  const m = location.hash.match(/^#\/l\/([0-9a-f]{24})\/(\w+)/);
+  const m = location.hash.match(/^#\/l\/([0-9a-f]{24})\/([^/?#]+)/);
   if (m && rooms.has(m[1])) {
-    const ch = CHANNELS.includes(m[2] as Channel) ? (m[2] as Channel) : "next";
-    app.set({ active: m[1], channel: ch });
+    const ch = isBoardChannel(m[2]) ? m[2] : TOGETHER.find((ch) => ch === m[2]) ?? "next";
+    app.set({ active: m[1], channel: ch, drawer: false, modal: null });
     markRead(m[1]);
   }
 }

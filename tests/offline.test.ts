@@ -1,6 +1,23 @@
 import { afterEach, expect, it, vi } from "vitest";
 import worker from "../src/sw-template.js?raw";
 
+declare const __BUILD_ID__: string;
+
+it("reports blocked clipboard access and removes the temporary copy field", async () => {
+  vi.resetModules();
+  const field = { style: {}, select: vi.fn(), remove: vi.fn() };
+  vi.stubGlobal("HTMLElement", class {});
+  vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn().mockRejectedValue(new Error("Denied")) } });
+  vi.stubGlobal("document", {
+    createElement: () => field, body: { appendChild: vi.fn() },
+    execCommand: vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true),
+  });
+  const { copyText } = await import("../src/ui/common");
+  expect(await copyText("Test")).toBe(false);
+  expect(await copyText("Test")).toBe(true);
+  expect(field.remove).toHaveBeenCalledTimes(2);
+});
+
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 it("serves the baked page on server outages and only handles this app's scope", async () => {
@@ -32,6 +49,39 @@ it("serves the baked page on server outages and only handles this app's scope", 
   expect(await (await respondWith.mock.lastCall![0]).text()).toBe("script");
   await Promise.all(waits);
   expect(cache.put).toHaveBeenCalledTimes(1);
+  cache.match.mockRejectedValueOnce(new Error("Storage unavailable"));
+  fetcher.mockResolvedValueOnce(new Response("network fallback"));
+  request(scope + "assets/next.js", "cors");
+  expect(await (await respondWith.mock.lastCall![0]).text()).toBe("network fallback");
+});
+
+it("cancels a pending automatic reload when a dialog opens and drops a stale update banner", async () => {
+  vi.resetModules();
+  vi.useFakeTimers();
+  vi.stubEnv("DEV", false);
+  const classList = { add: vi.fn(), remove: vi.fn() };
+  const doc = Object.assign(new EventTarget(), { visibilityState: "visible", documentElement: { classList } });
+  vi.stubGlobal("document", doc);
+  vi.stubGlobal("navigator", { onLine: true });
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem() {} });
+  vi.stubGlobal("sessionStorage", { getItem: () => null, setItem() {} });
+  vi.stubGlobal("location", { reload: vi.fn() });
+  const fetcher = vi.fn(async () => Response.json({ build: "other", version: "new" }));
+  vi.stubGlobal("fetch", fetcher);
+  const { app } = await import("../src/core/store");
+  app.set({ boot: "ready" });
+  (await import("../src/core/update")).startUpdates();
+  await vi.advanceTimersByTimeAsync(50);
+  expect(classList.add).toHaveBeenCalled();
+  app.set({ modal: { type: "add" } });
+  await vi.advanceTimersByTimeAsync(200);
+  expect(classList.remove).toHaveBeenCalled();
+  expect(location.reload).not.toHaveBeenCalled();
+  expect(app.get().update).toBe("new");
+  fetcher.mockResolvedValueOnce(Response.json({ build: __BUILD_ID__ }));
+  doc.dispatchEvent(new Event("visibilitychange"));
+  await vi.advanceTimersByTimeAsync(1);
+  expect(app.get().update).toBeNull();
 });
 
 it("defers automatic updates while editing, and offers the button after a stale reload", async () => {

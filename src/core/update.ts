@@ -12,42 +12,53 @@ const BASE = import.meta.env.BASE_URL;
 const bootAt = Date.now();
 let reloading = false;
 
-function reloadNow() {
+function busy() {
+  const s = app.get();
+  return s.stream || s.viewing || s.modal || s.boot !== "ready";
+}
+
+function reloadNow(automatic = false) {
   if (reloading) return;
   reloading = true;
   document.documentElement.classList.add("is-reloading");
-  setTimeout(() => location.reload(), 180);
+  setTimeout(() => {
+    if (automatic && busy()) {
+      reloading = false;
+      document.documentElement.classList.remove("is-reloading");
+      return;
+    }
+    location.reload();
+  }, 180);
 }
 
 export function applyUpdate() {
   reloadNow();
 }
 
+let latestCheck = 0;
 async function check() {
   if (reloading || !navigator.onLine) return;
+  const request = ++latestCheck;
   try {
     const res = await fetch(`${BASE}version.json?t=${Date.now()}`, { cache: "no-store" });
     if (!res.ok) return;
     const v = (await res.json()) as { version?: string; build?: string };
-    if (!v.build || v.build === BUILD) return;
+    if (request !== latestCheck || reloading || !v.build) return;
+    if (v.build === BUILD) return app.set({ update: null });
     // Fresh launch: just swap before anyone gets into anything. Never interrupt a live stream.
-    const s = app.get();
-    if (s.stream || s.viewing || s.modal || s.boot !== "ready") {
-      app.set({ update: v.version ?? "new" });
-      return;
-    }
+    app.set({ update: v.version ?? "new" });
+    if (busy()) return;
     if (Date.now() - bootAt < 8000) {
       // A CDN can serve the old page alongside a new version.json for several launches.
       const attempt = BUILD + "/" + v.build;
       try {
         if (sessionStorage.getItem("wl:update-attempt") !== attempt) {
           sessionStorage.setItem("wl:update-attempt", attempt);
-          return reloadNow();
+          return reloadNow(true);
         }
       } catch { /* Show the update button when storage is unavailable. */ }
     }
-    if (document.visibilityState === "hidden") return reloadNow();
-    app.set({ update: v.version ?? "new" });
+    if (document.visibilityState === "hidden") return reloadNow(true);
   } catch {
     /* offline or blocked; try later */
   }
@@ -62,7 +73,7 @@ export function startUpdates() {
   setInterval(check, 5 * 60_000);
   document.addEventListener("visibilitychange", () => {
     const s = app.get();
-    if (document.visibilityState === "hidden" && s.update && s.boot === "ready" && !s.modal && !s.stream && !s.viewing) reloadNow();
+    if (document.visibilityState === "hidden" && s.update && !busy()) reloadNow(true);
     else if (document.visibilityState === "visible") void check();
   });
 

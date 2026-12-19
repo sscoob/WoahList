@@ -7,6 +7,8 @@ import {
   type ProgressVal,
   type Regs,
   type Site,
+  type Shelf,
+  shelfOf,
   type Status,
   type StatusVal,
   type Winner,
@@ -186,10 +188,11 @@ export function computeNextOrder(
   beforeId: string | null,
   now = Date.now(),
 ): { id: string; q: number }[] {
-  if (beforeId === id) return [];
+  const from = list.findIndex((x) => x.id === id);
+  if (from < 0 || beforeId === id) return [];
   const rest = list.filter((x) => x.id !== id);
   const idx = beforeId === null ? rest.length : rest.findIndex((x) => x.id === beforeId);
-  if (idx < 0) return [];
+  if (idx < 0 || idx === from) return [];
   const prev = rest[idx - 1];
   const next = rest[idx];
   let q: number;
@@ -243,6 +246,7 @@ export interface Act {
   itemId?: string;
   title?: string;
   status?: Status;
+  shelf?: Shelf;
   rating?: number | null;
   text?: string;
   progress?: ProgressVal;
@@ -253,12 +257,17 @@ export interface RoomView {
   items: Item[];
   byId: Map<string, Item>;
   byStatus: Record<Status, Item[]>;
+  watchByStatus: Record<Status, Item[]>;
+  readByStatus: Record<Status, Item[]>;
   sites: SiteView[];
   members: MemberView[];
   memberMap: Map<string, MemberView>;
   activity: Act[];
   maxT: number;
 }
+
+export const shelfItems = (view: RoomView, shelf: Shelf) =>
+  shelf === "read" ? view.readByStatus : view.watchByStatus;
 
 export function deriveView(win: Map<string, Winner>): RoomView {
   let maxT = 0;
@@ -356,6 +365,11 @@ export function deriveView(win: Map<string, Winner>): RoomView {
   byStatus.next.sort((a, b) => a.status.q - b.status.q || a.id.localeCompare(b.id));
   for (const st of ["watching", "backlog", "done"] as Status[])
     byStatus[st].sort((a, b) => b.status.at - a.status.at || a.id.localeCompare(b.id));
+  const watchByStatus: Record<Status, Item[]> = { next: [], watching: [], backlog: [], done: [] };
+  const readByStatus: Record<Status, Item[]> = { next: [], watching: [], backlog: [], done: [] };
+  for (const st of STATUSES) {
+    for (const item of byStatus[st]) (shelfOf(item) === "read" ? readByStatus : watchByStatus)[st].push(item);
+  }
   sites.sort((a, b) => a.t - b.t || a.id.localeCompare(b.id));
   members.sort((a, b) => a.name.localeCompare(b.name));
 
@@ -371,8 +385,8 @@ export function deriveView(win: Map<string, Winner>): RoomView {
     const title = titleOf(id);
     const base = bases.get(id)?.v as ItemBase | undefined;
     // The first status is written together with the add; don't repeat it.
-    if (title && !(base && Math.abs(s.at - base.at) < 2000 && w.by === base.by))
-      activity.push({ key: "s:" + id, type: "moved", by: w.by, t: w.t, itemId: id, title, status: s.st });
+    if (base && title && (s.at !== base.at || w.by !== base.by))
+      activity.push({ key: "s:" + id, type: "moved", by: w.by, t: w.t, itemId: id, title, status: s.st, shelf: shelfOf(base) });
   }
   for (const [id, who, w] of rateWins) {
     const title = titleOf(id);
@@ -414,6 +428,8 @@ export function deriveView(win: Map<string, Winner>): RoomView {
     items,
     byId,
     byStatus,
+    watchByStatus,
+    readByStatus,
     sites,
     members,
     memberMap: new Map(members.map((m) => [m.pub, m])),

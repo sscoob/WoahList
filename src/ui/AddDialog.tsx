@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Check, LoaderCircle, Plus, Search, X } from "lucide-preact";
-import { app, closeModal, toast, useApp } from "../core/store";
-import { addResults, freshResults, go } from "../core/engine";
-import { CAT_LABEL, STATUSES, STATUS_INFO, catOf, splitCat, type Status } from "../core/model";
+import { channelFor, isBoardChannel, shelfOfChannel, statusOfChannel, closeModal, toast, useApp } from "../core/store";
+import { addResults, freshResults, getRoom, go } from "../core/engine";
+import { CAT_LABEL, STATUSES, SHELF_LABEL, SHELF_STATUS_INFO, shelfOf, catOf, splitCat, type Status } from "../core/model";
 import { TABS, detailLine, idFor, isLink, norm, sameWork, search, splitTypeWord, tabOf, type Result } from "../core/search";
 import { sfx } from "../core/sfx";
 import { KindIcon, Poster, cx, tip } from "./common";
 
 const EXAMPLES = ["Inception", "Frieren", "Solo Leveling", "Severance", "Omniscient Reader", "Project Hail Mary"];
+const READ_EXAMPLES = ["Solo Leveling manhwa", "Frieren manga", "Omniscient Reader", "Project Hail Mary novel"];
 
 export function stableResults(early: Result[], final: Result[]) {
   const rest = [...final];
@@ -21,6 +22,7 @@ export function AddDialog({ initialQuery }: { initialQuery?: string }) {
   const tag = useApp((s) => s.active);
   const view = useApp((s) => (s.active ? s.views[s.active] : undefined));
   const channel = useApp((s) => s.channel);
+  const shelf = shelfOfChannel(channel);
   const [q, setQ] = useState(initialQuery ?? "");
   const [results, setResults] = useState<Result[]>([]);
   const [failed, setFailed] = useState<string[]>([]);
@@ -29,7 +31,7 @@ export function AddDialog({ initialQuery }: { initialQuery?: string }) {
   const [tab, setTab] = useState("all");
   const [picked, setPicked] = useState<Map<string, Result>>(new Map());
   const [cursor, setCursor] = useState(0);
-  const [target, setTarget] = useState<Status>((STATUSES as string[]).includes(channel) ? (channel as Status) : "next");
+  const [target, setTarget] = useState<Status>(statusOfChannel(channel));
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -122,10 +124,10 @@ export function AddDialog({ initialQuery }: { initialQuery?: string }) {
   const custom: Result | null = useMemo(() => {
     const t = splitTypeWord(searched).query;
     if (!t || isLink(t)) return null;
-    const src = "custom:" + (norm(t) || t.toLowerCase());
-    const cat = tabInfo?.cats[0] ?? "other";
+    const cat = tabInfo?.cats[0] ?? (shelf === "read" ? "manga" : "other");
+    const src = "custom:" + cat + ":" + (norm(t) || t.toLowerCase());
     return { id: idFor(src), src, title: t, ...splitCat(cat), source: "Your entry", score: 0 };
-  }, [searched, tabInfo]);
+  }, [searched, tabInfo, shelf]);
 
   const filtered = tab === "all" ? results : results.filter((r) => tabOf(r) === tab);
   const rows = custom ? [...filtered, custom] : filtered;
@@ -135,9 +137,9 @@ export function AddDialog({ initialQuery }: { initialQuery?: string }) {
     const ids = new Set<string>();
     if (!view) return ids;
     const items = [...view.byId.values()];
-    for (const r of results) if (view.byId.has(r.id) || items.some((i) => sameWork(i, r))) ids.add(r.id);
+    for (const r of custom ? [...results, custom] : results) if (view.byId.has(r.id) || items.some((i) => sameWork(i, r))) ids.add(r.id);
     return ids;
-  }, [results, view]);
+  }, [results, custom, view]);
 
   const inList = (r: Result) => inListIds.has(r.id) || !!view?.byId.has(r.id);
   const toggle = (r: Result) => {
@@ -167,13 +169,26 @@ export function AddDialog({ initialQuery }: { initialQuery?: string }) {
 
   const submit = () => {
     if (!tag || !picked.size) return;
-    const fresh = view ? freshResults(view, [...picked.values()]) : [];
+    const latest = getRoom(tag);
+    if (!latest) return;
+    const fresh = freshResults(latest, [...picked.values()]);
     const n = addResults(tag, fresh, target);
     if (n) {
       sfx.success();
-      toast(n === 1 ? `Added ${fresh[0].title} to ${STATUS_INFO[target].label}` : `Added ${n} titles to ${STATUS_INFO[target].label}`, { kind: "ok" });
-      if (app.get().channel !== target && (STATUSES as string[]).includes(app.get().channel)) go(tag, target);
-    }
+      for (const destination of ["watch", "read"] as const) {
+        const group = fresh.filter((r) => shelfOf(r) === destination);
+        if (!group.length) continue;
+        const ch = channelFor(destination, target);
+        const jump = destination !== shelf || !isBoardChannel(channel);
+        const what = group.length === 1 ? group[0].title : `${group.length} titles`;
+        toast(`Added ${what} to ${SHELF_LABEL[destination]} · ${SHELF_STATUS_INFO[destination][target].label}`, {
+          kind: "ok",
+          action: jump ? { label: "View", run: () => go(tag, ch) } : undefined,
+          ms: jump ? 6500 : 3500,
+        });
+        if (!jump && channel !== ch) go(tag, ch);
+      }
+    } else toast("These titles are already on the list.");
     closeModal();
   };
 
@@ -213,7 +228,7 @@ export function AddDialog({ initialQuery }: { initialQuery?: string }) {
             ref={inputRef}
             value={q}
             autoFocus
-            placeholder="Search movies, shows, anime, manga, novels… or paste a link"
+            placeholder={shelf === "read" ? "Search manga, manhwa, novels, books…" : "Search movies, shows, anime… or paste a link"}
             onInput={(e) => setQ((e.target as HTMLInputElement).value)}
             onKeyDown={onKey}
             aria-label="Search"
@@ -260,9 +275,9 @@ export function AddDialog({ initialQuery }: { initialQuery?: string }) {
       <div class="add-list" ref={listRef}>
         {!q.trim() && (
           <div class="add-intro">
-            <p>Type a title, or paste a YouTube (or any) link. Pick as many as you want, then add them in one go.</p>
+            <p>Search by title or paste a link. Pick as many as you like. Each goes to Watchlist or Readlist based on its type.</p>
             <div class="chips">
-              {EXAMPLES.map((ex) => (
+              {(shelf === "read" ? READ_EXAMPLES : EXAMPLES).map((ex) => (
                 <button key={ex} class="chip" onClick={() => setQ(ex)}>
                   {ex}
                 </button>
@@ -356,13 +371,14 @@ export function AddDialog({ initialQuery }: { initialQuery?: string }) {
             {STATUSES.map((st) => (
               <button
                 key={st}
+                aria-pressed={target === st}
                 class={cx("chip", target === st && "is-on")}
                 onClick={() => {
                   setTarget(st);
                   sfx.tap();
                 }}
               >
-                {STATUS_INFO[st].label}
+                {SHELF_STATUS_INFO[shelf][st].label}
               </button>
             ))}
           </div>

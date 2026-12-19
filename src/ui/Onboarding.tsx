@@ -40,7 +40,7 @@ export function Onboarding() {
           WoahList<span class="dot">.</span>
         </h1>
         <p class="onboard-lead">
-          {pending ? "You got invited to a watchlist. Pick a name so your friends know it's you." : "A shared watchlist for you and your friends. No accounts, no ads, free forever."}
+          {pending ? "You got invited to a list. Pick a name so your friends know it's you." : "Pick what to watch and read with friends. No accounts, no ads, free forever."}
         </p>
         {mode === "name" ? (
           <form onSubmit={go} class="onboard-form">

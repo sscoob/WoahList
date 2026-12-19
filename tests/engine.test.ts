@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Event as RelayEvent } from "../src/core/relay";
-import { decodeCode, encodeCode } from "../src/core/invite";
-import { importKey, sealJson } from "../src/core/crypto";
+import { decodeCode, encodeCode, encodeTransfer } from "../src/core/invite";
+import { importKey, openJson, sealJson } from "../src/core/crypto";
 import { roomKeys } from "../src/core/invite";
 import { putWinner } from "../src/core/crdt";
 import { planImport } from "../src/core/import";
@@ -51,6 +51,101 @@ beforeEach(async () => {
   engine.createMe("Friend", 0);
 });
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+it("round trips Readlist hashes on launch and hash changes", async () => {
+  const tag = (await engine.createRoom("Library", "", 0))!;
+  engine.go(tag, "read-watching");
+  expect(location.hash).toBe(`#/l/${tag}/read-watching`);
+  app.set({ channel: "next" });
+  await engine.boot();
+  expect(app.get().channel).toBe("read-watching");
+  for (const ch of ["read-next", "read-backlog", "read-done", "live", "done", "read-live"]) {
+    location.hash = `#/l/${tag}/${ch}`;
+    window.dispatchEvent(new Event("hashchange"));
+    expect(app.get().channel).toBe(ch === "read-live" ? "next" : ch);
+  }
+});
+
+it("isolates drag, arrow and front moves and preserves registers on type edits", async () => {
+  const tag = (await engine.createRoom("Library", "", 0))!;
+  const results = ["movie", "book", "show", "book", "game", "book"].map((kind, i) => ({
+    kind: kind as "movie" | "book" | "show" | "game", title: "Title " + i, id: "item" + i,
+    src: "test:" + i, score: 1, source: "test",
+  }));
+  engine.addResults(tag, results, "next");
+  const view = () => engine.getRoom(tag)!;
+  const watchRegs = () => view().watchByStatus.next.map((i) => roomData(tag).mine["s:" + i.id]);
+  const readIds = () => view().readByStatus.next.map((i) => i.id);
+  const initial = watchRegs();
+  engine.reorderNext(tag, "item5", "item3");
+  expect(readIds()).toEqual(["item1", "item5", "item3"]);
+  engine.moveInNext(tag, "item1", 1);
+  expect(readIds()).toEqual(["item5", "item1", "item3"]);
+  engine.moveInNext(tag, "item3", -1);
+  engine.moveToTop(tag, "item3");
+  expect(readIds()).toEqual(["item3", "item5", "item1"]);
+  expect(watchRegs()).toEqual(initial);
+  const before = roomData(tag).mine;
+  engine.reorderNext(tag, "item1", "item0");
+  expect(roomData(tag).mine).toEqual(before);
+  engine.reorderNext(tag, "item0", null);
+  expect(view().watchByStatus.next.map((i) => i.id)).toEqual(["item2", "item4", "item0"]);
+  expect(readIds()).toEqual(["item3", "item5", "item1"]);
+  engine.rate(tag, "item1", 9);
+  engine.setProgress(tag, "item1", { at: "Ch. 1" });
+  engine.editItem(tag, view().byId.get("item1")!, { kind: "anime" });
+  expect(view().watchByStatus.next.find((i) => i.id === "item1")).toMatchObject({ avg: 9, progress: { at: "Ch. 1" } });
+  engine.editItem(tag, view().byId.get("item1")!, { kind: "book", fmt: "manga" });
+  expect(readIds()).toEqual(["item3", "item5", "item1"]);
+  expect(roomData(tag).mine["s:item1"]).toEqual(before["s:item1"]);
+  engine.setStatus(tag, "item1", "done");
+  engine.reorderNext(tag, "item1", null);
+  expect(view().readByStatus.done[0].id).toBe("item1");
+});
+
+it("respects a relay move before the delayed render and records a fast reading status change", async () => {
+  const { tag, key } = await roomKeys(secret);
+  await engine.joinRoom(code);
+  const id = engine.addCustom(tag, "Read", "book", undefined, "next");
+  engine.addCustom(tag, "Another", "book", undefined, "next");
+  expect(engine.getRoom(tag)!.activity.some((a) => a.type === "moved")).toBe(false);
+  await vi.advanceTimersByTimeAsync(200);
+  engine.setStatus(tag, id, "watching");
+  expect(engine.getRoom(tag)!.activity.find((a) => a.type === "moved")).toMatchObject({ shelf: "read", status: "watching" });
+  engine.setStatus(tag, id, "next");
+  const { sign, KIND_DOC, dPrefix, tTag } = await import("../src/core/relay");
+  const { generateSecretKey } = await import("nostr-tools/pure");
+  const d = dPrefix(tag) + "1:0";
+  const now = Date.now();
+  const regs = { ["s:" + id]: { v: { st: "done", at: now, q: now }, t: now + 100 } };
+  const content = await sealJson(await importKey(key), { regs }, d);
+  await relay.receive(sign(generateSecretKey(), KIND_DOC, [["d", d], ["t", tTag(tag)]], content, Math.floor(now / 1000)));
+  engine.reorderNext(tag, id, null);
+  expect(engine.getRoom(tag)!.readByStatus.done.map((i) => i.id)).toEqual([id]);
+});
+
+it("only announces a watching title to its own list and clears obsolete UI on another tab's leave", async () => {
+  await engine.boot();
+  const other = (await engine.createRoom("Other", "", 0))!;
+  const { tag } = await roomKeys(secret);
+  await engine.joinRoom(code);
+  engine.setWatching("Private movie");
+  await vi.waitFor(() => expect(relay.publish.mock.calls.filter(([ev]) => ev.kind === 20078)).toHaveLength(2));
+  for (const id of [tag, other]) {
+    const { key } = await roomKeys(decodeCode(engine.codeOf(id))!);
+    const [event] = relay.publish.mock.calls.find(([ev]) => ev.tags[0][1] === "wl-" + id)!;
+    const payload = await openJson<{ w?: string }>(await importKey(key), event.content, "p:" + id);
+    expect(payload.w).toBe(id === tag ? "Private movie" : undefined);
+  }
+  app.set({ modal: { type: "add" }, partyReady: { [tag]: "party1" } });
+  storage.set("wl:rooms", JSON.stringify([engine.codeOf(other)]));
+  window.dispatchEvent(Object.assign(new Event("storage"), { key: "wl:rooms" }));
+  await vi.waitFor(() => expect(app.get().active).toBe(other));
+  expect(app.get()).toMatchObject({ watching: null, modal: null, order: [other] });
+  expect(app.get().partyReady[tag]).toBeUndefined();
+  engine.go(tag, "read-next");
+  expect(app.get().active).toBe(other);
+});
 
 it("saves shared tags and toggles only my vote in queue and backlog", async () => {
   const tag = (await engine.createRoom("List", "", 0))!;
@@ -103,6 +198,30 @@ it("rechecks a preview before writing once and preserves ratings, existing order
   expect(view.byId.get(current)?.avg).toBe(8);
   expect(view.byStatus.next[1]).toMatchObject({ tags: ["cry"], progress: { at: "1:23" }, ratings: {} });
   expect(view.sites).toHaveLength(1);
+});
+
+it("keeps a launch invite open after selecting the first saved list", async () => {
+  const tag = await engine.createRoom("First", "", 0);
+  vi.clearAllTimers();
+  vi.resetModules();
+  location.hash = "#/join/" + code;
+  await (await import("../src/core/engine")).boot();
+  const state = (await import("../src/core/store")).app.get();
+  expect(state).toMatchObject({ active: tag, modal: { type: "join", code } });
+});
+
+it("preserves unsent titles on a profile switch and allows the switch after sync", async () => {
+  const tag = (await engine.createRoom("First", "", 0))!;
+  const id = engine.addCustom(tag, "Keep", "book", undefined, "next");
+  const transfer = encodeTransfer({ sk: "11".repeat(32), name: "New", color: 0, codes: [] });
+  const blocked = vi.fn();
+  expect(await engine.importTransfer(transfer, blocked)).toBe(false);
+  expect(blocked).toHaveBeenCalledWith(expect.stringContaining("sync"));
+  expect(roomData(tag).mine["i:" + id].v.title).toBe("Keep");
+  relay.ready();
+  await flush();
+  expect(await engine.importTransfer(transfer)).toBe(true);
+  expect(app.get().me?.name).toBe("New");
 });
 
 it("opens a launch invite for an existing profile, even if the saved list index is broken", async () => {
@@ -286,4 +405,11 @@ it("broadcasts watch party pings, handles peer ready-check toasts, and cancels c
   // Toggle ready off.
   engine.togglePartyReady(tag, "peerparty1");
   expect(app.get().partyReady[tag]).toBeUndefined();
+  const cancel = await sealJson(await importKey(key), { ts: now + 1 }, "p:" + tag);
+  await relay.receive(sign(peerSk, KIND_PRESENCE, [["t", tTag(tag)]], cancel, Math.floor(now / 1000)));
+  pingToast!.action!.run();
+  expect(app.get().partyReady[tag]).toBeUndefined();
+  const late = await sealJson(await importKey(key), { ts: now + 2, party: peerParty }, "p:" + tag);
+  await relay.receive(sign(peerSk, KIND_PRESENCE, [["t", tTag(tag)]], late, Math.floor(now / 1000) - 200));
+  expect(app.get().presence[tag][peerPub].party).toBeUndefined();
 });

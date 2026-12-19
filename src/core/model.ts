@@ -15,6 +15,8 @@
 //   m:<pub>              Member                       only <pub>
 
 export type Status = "next" | "watching" | "backlog" | "done";
+export type Shelf = "watch" | "read";
+export const SHELF_LABEL = { watch: "Watchlist", read: "Readlist" };
 export type Kind = "movie" | "show" | "anime" | "video" | "book" | "game" | "other";
 /** Finer reading format. Only stored with kind "book" (older apps just show "Book"). */
 export type Fmt = "manga" | "manhwa" | "manhua" | "comic" | "novel" | "lnovel" | "wnovel";
@@ -106,13 +108,39 @@ export const STATUS_INFO: Record<Status, { label: string; short: string; hint: s
     label: "Not Watched",
     short: "Not watched",
     hint: "Everything we want to see someday.",
-    empty: "The backlog is empty. Add anything: movies, shows, anime, manga, novels, YouTube links.",
+    empty: "Save a movie, show, anime, game or video for later.",
   },
   done: {
     label: "Finished",
     short: "Finished",
     hint: "Watched it. Now rate it.",
     empty: "Nothing finished yet. Rate things here once you've watched them.",
+  },
+};
+
+export const SHELF_STATUS_INFO: Record<Shelf, typeof STATUS_INFO> = {
+  watch: STATUS_INFO,
+  read: {
+    next: {
+      label: "Next Up", short: "Next",
+      hint: "What we're reading next, in order.",
+      empty: "Pick something from Not Read or add a new title to read next.",
+    },
+    watching: {
+      label: "Reading", short: "Reading",
+      hint: "Keep track of where you left off.",
+      empty: "Move a title here when you start reading it.",
+    },
+    backlog: {
+      label: "Not Read", short: "Not Read",
+      hint: "Everything we want to read someday.",
+      empty: "Save manga, comics, novels or books to read later.",
+    },
+    done: {
+      label: "Finished", short: "Finished",
+      hint: "Read it. Now rate it.",
+      empty: "Mark a title as Finished when you reach the last page.",
+    },
   },
 };
 
@@ -147,6 +175,7 @@ export const catOf = (i: { kind: Kind; fmt?: Fmt }): Cat => (i.kind === "book" &
 export const isFmt = (c: unknown): c is Fmt => FMTS.includes(c as Fmt);
 export const splitCat = (c: Cat): { kind: Kind; fmt?: Fmt } => (isFmt(c) ? { kind: "book", fmt: c } : { kind: c });
 export const isReading = (c: Cat) => c === "book" || isFmt(c);
+export const shelfOf = (item: Pick<ItemBase, "kind" | "fmt">): Shelf => isReading(catOf(item)) ? "read" : "watch";
 
 /** Member and watchlist colors. Index is what's stored. */
 export const COLORS = ["#ffc53d", "#ff6b6b", "#ff8fd0", "#b18cff", "#5b8cff", "#3dd6f5", "#3ddc97", "#a3e635", "#f2f2f2"];

@@ -53,6 +53,7 @@ self.addEventListener("fetch", (event) => {
     caches
       .open(CACHE)
       .then((c) => c.match(req, { ignoreVary: true }))
+      .catch(() => undefined)
       .then(
         (hit) =>
           hit ||

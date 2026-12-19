@@ -1,11 +1,20 @@
 // Tiny reactive store + a selector hook for Preact.
 import { useEffect, useReducer, useRef } from "preact/hooks";
 import type { RoomView } from "./crdt";
-import type { Status } from "./model";
+import { STATUSES, type Shelf, type Status } from "./model";
 import type { ThemePref } from "./theme";
 import type { PartyPing } from "./party";
 
-export type Channel = Status | "live" | "sites" | "activity" | "people";
+type BoardChannel = Status | `read-${Status}`;
+export const TOGETHER = ["live", "sites", "activity", "people"] as const;
+export type Channel = BoardChannel | typeof TOGETHER[number];
+
+export const channelFor = (shelf: Shelf, st: Status): BoardChannel => shelf === "read" ? `read-${st}` : st;
+export const isBoardChannel = (ch: string): ch is BoardChannel =>
+  STATUSES.some((st) => ch === st || ch === channelFor("read", st));
+export const shelfOfChannel = (ch: Channel): Shelf => ch.startsWith("read-") ? "read" : "watch";
+export const statusOfChannel = (ch: Channel): Status =>
+  STATUSES.find((st) => channelFor(shelfOfChannel(ch), st) === ch) ?? "next";
 
 export interface Me {
   sk: string;
@@ -139,14 +148,14 @@ export interface AppState {
   update: string | null;
   drawer: boolean;
   install: boolean;
-  watching: { title: string; until: number } | null;
+  watching: { tag: string; title: string; until: number } | null;
   pendingJoin: string | null;
   members: boolean;
   tick: number;
   stream: StreamState | null;
   viewing: ViewState | null;
-  streamChat: StreamMsg[];
-  streamBursts: StreamBurst[];
+  streamChat: (StreamMsg & { viewer: boolean })[];
+  streamBursts: (StreamBurst & { viewer: boolean })[];
   party: Record<string, PartyPing>;
   partyReady: Record<string, string>;
 }
