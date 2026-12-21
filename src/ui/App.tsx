@@ -6,7 +6,7 @@ import { cancelParty, go, togglePartyReady } from "../core/engine";
 import { activeParty } from "../core/party";
 import { applyUpdate } from "../core/update";
 import { isLink } from "../core/search";
-import { SHELF_STATUS_INFO, STATUSES } from "../core/model";
+import { SHELVES, SHELF_STATUS_INFO, STATUSES } from "../core/model";
 import { sfx } from "../core/sfx";
 import { Rail } from "./Rail";
 import { Sidebar, CHANNEL_ICON, channelLabel } from "./Sidebar";
@@ -109,10 +109,18 @@ function Shell() {
           e.preventDefault();
           sfx.open();
           openModal({ type: "shortcuts" });
+        } else if (k === "w" && !e.repeat) {
+          e.preventDefault();
+          sfx.tap();
+          go(s.active, channelFor("watch", statusOfChannel(s.channel)));
         } else if (k === "r" && !e.repeat) {
           e.preventDefault();
           sfx.tap();
-          go(s.active, channelFor(shelfOfChannel(s.channel) === "watch" ? "read" : "watch", statusOfChannel(s.channel)));
+          go(s.active, channelFor(shelfOfChannel(s.channel) === "read" ? "watch" : "read", statusOfChannel(s.channel)));
+        } else if (k === "b" && !e.repeat) {
+          e.preventDefault();
+          sfx.tap();
+          go(s.active, channelFor(shelfOfChannel(s.channel) === "bucket" ? "watch" : "bucket", statusOfChannel(s.channel)));
         } else if (/^[1-8]$/.test(e.key)) {
           const i = Number(e.key) - 1;
           const nextCh = i < 4 ? channelFor(shelfOfChannel(s.channel), STATUSES[i]) : TOGETHER[i - 4];
@@ -218,7 +226,9 @@ function Shell() {
           ? streamingHere
             ? { label: "Stop", icon: ScreenShareOff, run: () => stopStream() }
             : { label: "Go Live", icon: ScreenShare, run: () => openModal({ type: "golive" }) }
-          : { label: "Add", icon: Plus, run: () => openModal({ type: "add" }) };
+          : shelf === "bucket"
+            ? { label: "Add goal", icon: Plus, run: () => openModal({ type: "add" }) }
+            : { label: "Add", icon: Plus, run: () => openModal({ type: "add" }) };
   const P = primary.icon;
 
   return (
@@ -240,13 +250,13 @@ function Shell() {
           </div>
           {isBoardChannel(channel) && (
             <div class="shelf-switch only-mobile" role="group" aria-label="Choose a list">
-              {(["watch", "read"] as const).map((option) => (
+              {SHELVES.map((option) => (
                 <button key={option} aria-pressed={shelf === option} onClick={() => {
                   if (option === shelf) return;
                   sfx.tap();
                   go(tag, channelFor(option, status));
                 }}>
-                  {option === "watch" ? "Watch" : "Read"}
+                  {option === "watch" ? "Watch" : option === "read" ? "Read" : "Bucket"}
                 </button>
               ))}
             </div>
@@ -445,7 +455,7 @@ function MobileNav({ tag, channel }: { tag: string; channel: Channel }) {
   const shelf = shelfOfChannel(channel);
   const tabs: { ch: Channel; label: string }[] = STATUSES.map((st) => ({
     ch: channelFor(shelf, st),
-    label: st === "backlog" ? "Later" : SHELF_STATUS_INFO[shelf][st].short,
+    label: st === "backlog" && shelf !== "bucket" ? "Later" : SHELF_STATUS_INFO[shelf][st].short,
   }));
   tabs.push({ ch: "live", label: "Live" });
   const lives = useLives(tag);

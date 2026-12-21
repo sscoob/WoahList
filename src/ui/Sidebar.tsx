@@ -6,6 +6,7 @@ import {
   CircleCheck,
   CircleDashed,
   CirclePlay,
+  Compass,
   Download,
   Link,
   ListOrdered,
@@ -15,6 +16,7 @@ import {
   ScreenShare,
   ScreenShareOff,
   Settings,
+  Sparkles,
   UserPlus,
   Users,
   Volume2,
@@ -22,7 +24,7 @@ import {
 } from "lucide-preact";
 import { channelFor, shelfOfChannel, statusOfChannel, isOnline, openModal, useApp, type Channel } from "../core/store";
 import { go, setWatching, unreadCount, updateSettings } from "../core/engine";
-import { colorOf, SHELF_LABEL, SHELF_STATUS_INFO, STATUSES } from "../core/model";
+import { colorOf, SHELVES, SHELF_LABEL, SHELF_STATUS_INFO, STATUSES } from "../core/model";
 import { shelfItems } from "../core/crdt";
 import { sfx } from "../core/sfx";
 import { Avatar, cx, tip, useActiveRect } from "./common";
@@ -39,6 +41,10 @@ export const CHANNEL_ICON: Record<Channel, typeof Activity> = {
   "read-watching": BookOpen,
   "read-backlog": CircleDashed,
   "read-done": CircleCheck,
+  "bucket-next": ListOrdered,
+  "bucket-watching": Compass,
+  "bucket-backlog": Sparkles,
+  "bucket-done": CircleCheck,
   live: MonitorPlay,
   sites: Link,
   activity: Activity,
@@ -83,7 +89,7 @@ export function Sidebar() {
     return (
       <button
         key={ch}
-        class={cx("channel-row", shelfOfChannel(ch) === "read" ? "read-chan" : "chan", channel === ch && "is-active")}
+        class={cx("channel-row", shelfOfChannel(ch) === "watch" ? "chan" : `${shelfOfChannel(ch)}-chan`, channel === ch && "is-active")}
         data-channel={ch}
         aria-current={channel === ch ? "page" : undefined}
         onClick={() => {
@@ -115,12 +121,20 @@ export function Sidebar() {
 
       <div class="side-scroll" ref={listRef}>
         {bar && <span class="chan-bar" style={{ transform: `translateY(${bar.top}px)`, height: `${bar.height}px` }} />}
-        {(["watch", "read"] as const).map((shelf) => (
-          <div key={shelf} role="group" aria-label={SHELF_LABEL[shelf]}>
-            <div class="side-cat">{SHELF_LABEL[shelf]}</div>
-            {STATUSES.map((st) => row(channelFor(shelf, st), view && shelfItems(view, shelf)[st].length))}
-          </div>
-        ))}
+        {SHELVES.map((shelf) => {
+          const groups = view && shelfItems(view, shelf);
+          const bucketTotal = shelf === "bucket" && groups ? STATUSES.reduce((n, st) => n + groups[st].length, 0) : 0;
+          const bucketDone = shelf === "bucket" && groups ? groups.done.length : 0;
+          return (
+            <div key={shelf} role="group" aria-label={SHELF_LABEL[shelf]}>
+              <div class="side-cat side-cat--row">
+                <span>{SHELF_LABEL[shelf]}</span>
+                {bucketTotal > 0 && <span class="side-cat-prog">{bucketDone}/{bucketTotal}</span>}
+              </div>
+              {STATUSES.map((st) => row(channelFor(shelf, st), groups?.[st].length))}
+            </div>
+          );
+        })}
         <div class="side-cat">Together</div>
         {row("live")}
         {(myLive || lives.length > 0) && (

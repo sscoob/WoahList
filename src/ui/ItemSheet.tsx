@@ -1,18 +1,19 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { ArrowDown, ArrowUp, ArrowUpToLine, Check, Clock, Copy, ExternalLink, Pencil, Play, Trash, X } from "lucide-preact";
+import { ArrowDown, ArrowUp, ArrowUpToLine, Check, Clock, Copy, ExternalLink, MapPin, Pencil, Play, Trash, X } from "lucide-preact";
 import { closeModal, toast, useApp } from "../core/store";
 import { editItem, moveInNext, moveToTop, rate, removeItem, restoreItem, setProgress, setTags, setTake, setWatching, startParty } from "../core/engine";
-import { CATS, CAT_LABEL, MAX_TAGS, STATUSES, SHELF_LABEL, SHELF_STATUS_INFO, shelfOf, bumpProgress, catOf, colorOf, isReading, normalizeTags, ratingLabel, splitCat, type Cat, type Fmt, type Kind, type ProgressVal, type Status } from "../core/model";
+import { BUCKET_CATS, BUCKET_CAT_LABEL, CATS, CAT_LABEL, MAX_TAGS, STATUSES, SHELF_LABEL, SHELF_STATUS_INFO, shelfOf, bumpProgress, catOf, colorOf, isReading, normalizeTags, ratingLabel, splitCat, type BucketCat, type Cat, type Fmt, type Kind, type ProgressVal, type Status } from "../core/model";
 import { safeUrl, shelfItems } from "../core/crdt";
 import { prettyHost, siteSearchUrl } from "../core/search";
 import { sfx } from "../core/sfx";
-import { Avatar, copyText, Poster, RatingChip, KindIcon, cx, timeAgo, tip, useActiveRect } from "./common";
+import { Avatar, BucketIcon, copyText, Poster, RatingChip, KindIcon, cx, timeAgo, tip, useActiveRect } from "./common";
 import { RatingSlider } from "./RatingSlider";
 import { moveItem, VoteButton } from "./Board";
 
 const MOODS = ["cozy", "hype", "cry", "late-night", "rewatch", "spooky", "short", "peak"];
+const BUCKET_MOODS = ["weekend", "dream", "budget", "road-trip", "summer", "group", "solo-ok", "wild"];
 
-function TagEditor({ tags, save }: { tags: string[]; save: (tags: string[]) => void }) {
+function TagEditor({ tags, save, presets = MOODS }: { tags: string[]; save: (tags: string[]) => void; presets?: string[] }) {
   const [draft, setDraft] = useState("");
   const full = tags.length >= MAX_TAGS;
   const add = (text: string) => {
@@ -30,7 +31,7 @@ function TagEditor({ tags, save }: { tags: string[]; save: (tags: string[]) => v
         <small class="muted">{full ? "Remove a tag to add another" : `${tags.length} of ${MAX_TAGS}`}</small>
       </div>
       <div class="chips tag-editor">
-        {[...new Set([...MOODS, ...tags])].map((t) => {
+        {[...new Set([...presets, ...tags])].map((t) => {
           const active = tags.includes(t);
           return (
             <button key={t} type="button" class={cx("chip", active && "is-on")} aria-pressed={active}
@@ -96,12 +97,13 @@ export function ItemSheet({ id }: { id: string }) {
   const sites = view.sites;
   const shelf = shelfOf(item);
   const reading = shelf === "read";
+  const isBucket = shelf === "bucket";
   const info = SHELF_STATUS_INFO[shelf];
   const nextList = shelfItems(view, shelf).next;
   const nextIdx = item.status.st === "next" ? nextList.findIndex((x) => x.id === item.id) : -1;
 
   const open = (url: string) => {
-    if (!reading) setWatching(item.title);
+    if (shelf === "watch") setWatching(item.title);
     window.open(url, "_blank", "noopener,noreferrer");
   };
 
@@ -117,8 +119,8 @@ export function ItemSheet({ id }: { id: string }) {
 
   return (
     <div class="sheet">
-      <div class="sheet-hero">
-        {bgPoster && <div class="sheet-backdrop" style={{ backgroundImage: `url("${bgPoster}")` }} />}
+      <div class={cx("sheet-hero", isBucket && "sheet-hero--bucket")}>
+        {bgPoster && !isBucket && <div class="sheet-backdrop" style={{ backgroundImage: `url("${bgPoster}")` }} />}
         <button
           class="icon-btn sheet-close"
           onClick={() => {
@@ -129,43 +131,91 @@ export function ItemSheet({ id }: { id: string }) {
         >
           <X size={20} />
         </button>
-        <Poster src={item.poster} title={item.title} kind={catOf(item)} class="sheet-poster" />
+        {isBucket ? (
+          <button
+            type="button"
+            class={cx("sheet-bcheck", item.status.st === "done" && "is-on")}
+            role="checkbox"
+            aria-checked={item.status.st === "done"}
+            aria-label={item.status.st === "done" ? `Uncheck ${item.title}` : `Check off ${item.title}`}
+            onClick={(e) => moveItem(tag, item, item.status.st === "done" ? "backlog" : "done", e.currentTarget)}
+          >
+            {item.status.st === "done" ? <Check size={24} strokeWidth={3} /> : <BucketIcon cat={item.bcat} size={22} />}
+          </button>
+        ) : (
+          <Poster src={item.poster} title={item.title} kind={catOf(item)} class="sheet-poster" />
+        )}
         <div class="sheet-info">
           {editing ? (
-            <EditForm
-              initial={item}
-              onDone={(patch) => {
-                setEditing(false);
-                if (patch) {
-                  editItem(tag, item, patch);
-                  const destination = shelfOf(patch);
-                  if (shelf !== destination) {
-                    setPartyOpen(false);
-                    toast(`Moved ${patch.title} to ${SHELF_LABEL[destination]} · ${SHELF_STATUS_INFO[destination][item.status.st].label}`, { kind: "ok" });
+            isBucket ? (
+              <BucketEditForm
+                initial={item}
+                onDone={(patch) => {
+                  setEditing(false);
+                  if (patch) {
+                    editItem(tag, item, patch);
+                    sfx.success();
                   }
-                  sfx.success();
-                }
-              }}
-            />
+                }}
+              />
+            ) : (
+              <EditForm
+                initial={item}
+                onDone={(patch) => {
+                  setEditing(false);
+                  if (patch) {
+                    editItem(tag, item, patch);
+                    const destination = shelfOf(patch);
+                    if (shelf !== destination) {
+                      setPartyOpen(false);
+                      toast(`Moved ${patch.title} to ${SHELF_LABEL[destination]} · ${SHELF_STATUS_INFO[destination][item.status.st].label}`, { kind: "ok" });
+                    }
+                    sfx.success();
+                  }
+                }}
+              />
+            )
           ) : (
             <>
               <div class="sheet-kind">
-                <KindIcon kind={catOf(item)} size={13} />
-                {[CAT_LABEL[catOf(item)], item.year].filter(Boolean).join(" · ")}
+                {isBucket ? (
+                  <>
+                    <BucketIcon cat={item.bcat} size={13} />
+                    {item.bcat ? BUCKET_CAT_LABEL[item.bcat] : "Bucketlist"}
+                  </>
+                ) : (
+                  <>
+                    <KindIcon kind={catOf(item)} size={13} />
+                    {[CAT_LABEL[catOf(item)], item.year].filter(Boolean).join(" · ")}
+                  </>
+                )}
               </div>
               <h2 class="sheet-title">{item.title}</h2>
-              {item.sub && <p class="sheet-sub">{item.sub}</p>}
+              {item.sub && (
+                <p class="sheet-sub">
+                  {isBucket && <MapPin size={13} style={{ display: "inline", verticalAlign: "-2px", marginRight: "4px" }} />}
+                  {item.sub}
+                </p>
+              )}
               <div class="sheet-links">
+                {isBucket && (
+                  <button
+                    class={cx("btn btn--sm", item.status.st === "done" ? "btn--ghost" : "btn--primary")}
+                    onClick={(e) => moveItem(tag, item, item.status.st === "done" ? "backlog" : "done", e.currentTarget)}
+                  >
+                    <Check size={15} /> {item.status.st === "done" ? "Checked off" : "Check off"}
+                  </button>
+                )}
                 {item.url && (
-                  <button class="btn btn--primary btn--sm" onClick={() => open(item.url!)}>
-                    <Play size={15} /> Open
+                  <button class={cx("btn btn--sm", isBucket ? "btn--ghost" : "btn--primary")} onClick={() => open(item.url!)}>
+                    {isBucket ? <ExternalLink size={14} /> : <Play size={15} />} Open
                     <small>{prettyHost(item.url)}</small>
                   </button>
                 )}
                 <button class="btn btn--ghost btn--sm" onClick={() => setEditing(true)}>
                   <Pencil size={14} /> Edit
                 </button>
-                {!reading && <button
+                {shelf === "watch" && <button
                   class={cx("btn btn--sm", partyOpen ? "btn--primary" : "btn--ghost")}
                   onClick={() => {
                     sfx.tap();
@@ -178,7 +228,7 @@ export function ItemSheet({ id }: { id: string }) {
                   {copiedTitle ? <Check size={15} /> : <Copy size={15} />}
                 </button>
               </div>
-              {!reading && partyOpen && (
+              {shelf === "watch" && partyOpen && (
                 <div class="party-pick" role="group" aria-label="Start a watch party">
                   <span class="party-pick-label">Start:</span>
                   {[
@@ -243,7 +293,7 @@ export function ItemSheet({ id }: { id: string }) {
                     sfx.pop();
                   }}
                 >
-                  <ArrowUpToLine size={13} /> {reading ? "Read" : "Watch"} this first
+                  <ArrowUpToLine size={13} /> {isBucket ? "Do" : reading ? "Read" : "Watch"} this first
                 </button>
               )}
               <button
@@ -276,6 +326,7 @@ export function ItemSheet({ id }: { id: string }) {
           <ProgressBox
             key={item.id}
             cat={catOf(item)}
+            bucket={isBucket}
             initial={item.progress}
             byName={progBy?.name}
             atTime={item.progressAt}
@@ -283,10 +334,10 @@ export function ItemSheet({ id }: { id: string }) {
           />
         </section>
 
-        <TagEditor tags={item.tags} save={(tags) => setTags(tag, item.id, tags)} />
+        <TagEditor tags={item.tags} presets={isBucket ? BUCKET_MOODS : MOODS} save={(tags) => setTags(tag, item.id, tags)} />
 
         <section class="sheet-sec">
-          <h4>Your rating</h4>
+          <h4>{isBucket ? "Rate the experience" : "Your rating"}</h4>
           <RatingSlider
             value={myRating}
             onCommit={(v) => {
@@ -296,6 +347,7 @@ export function ItemSheet({ id }: { id: string }) {
           <TakeInput
             key={item.id}
             initial={item.takes[me.pub]?.text ?? ""}
+            placeholder={isBucket ? "How was it? (optional)" : "Your hot take (optional)"}
             onSave={(t) => {
               setTake(tag, item.id, t);
               sfx.pop();
@@ -303,7 +355,7 @@ export function ItemSheet({ id }: { id: string }) {
           />
           {myRating !== null && item.status.st !== "done" && (
             <button class="hint-btn" onClick={(e) => moveItem(tag, item, "done", e.currentTarget)}>
-              {reading ? "Read" : "Rated"} it? Mark as Finished
+              {isBucket ? "Did it? Mark as Checked Off" : `${reading ? "Read" : "Rated"} it? Mark as Finished`}
             </button>
           )}
         </section>
@@ -336,7 +388,7 @@ export function ItemSheet({ id }: { id: string }) {
           </div>
         </section>
 
-        {sites.length > 0 && (
+        {!isBucket && sites.length > 0 && (
           <section class="sheet-sec">
             <h4>{reading ? "Read on" : "Watch on"}</h4>
             <div class="site-chips">
@@ -393,7 +445,8 @@ export function favicon(url: string) {
   return `https://www.google.com/s2/favicons?sz=64&domain=${encodeURIComponent(prettyHost(url))}`;
 }
 
-function progressHint(cat: Cat): string {
+function progressHint(cat: Cat, bucket?: boolean): string {
+  if (bucket) return "e.g. Step 2, or Flights booked";
   if (cat === "show" || cat === "anime") return "e.g. S2 E5";
   if (isReading(cat)) return "e.g. Ch. 42";
   if (cat === "game") return "e.g. Part 3";
@@ -402,12 +455,14 @@ function progressHint(cat: Cat): string {
 
 function ProgressBox({
   cat,
+  bucket,
   initial,
   byName,
   atTime,
   onSave,
 }: {
   cat: Cat;
+  bucket?: boolean;
   initial?: ProgressVal;
   byName?: string;
   atTime?: number;
@@ -444,10 +499,10 @@ function ProgressBox({
   // Never lose edits if the user hits Escape or closes the sheet without blurring first.
   useEffect(() => () => flush(), []);
 
-  const nextBump = bumpProgress(at, cat);
+  const nextBump = bumpProgress(at, cat, bucket);
 
   const bump = () => {
-    const next = bumpProgress(atRef.current, cat);
+    const next = bumpProgress(atRef.current, cat, bucket);
     const n = noteRef.current.trim();
     atRef.current = next;
     setAt(next);
@@ -469,7 +524,7 @@ function ProgressBox({
   return (
     <div class="prog-box" ref={rootRef}>
       <div class="sheet-sec-head">
-        <h4>Progress</h4>
+        <h4>{bucket ? "Plan & progress" : "Progress"}</h4>
         {initial && atTime && (
           <span class="prog-meta">
             {byName ?? "someone"} · {timeAgo(atTime)}
@@ -481,7 +536,7 @@ function ProgressBox({
           class="take-input prog-at"
           value={at}
           maxLength={40}
-          placeholder={progressHint(cat)}
+          placeholder={progressHint(cat, bucket)}
           aria-label="Progress position"
           onInput={(e) => {
             atRef.current = (e.target as HTMLInputElement).value;
@@ -517,8 +572,8 @@ function ProgressBox({
         class="take-input prog-note"
         value={note}
         maxLength={140}
-        placeholder="Where we left off (optional)"
-        aria-label="Where we left off"
+        placeholder={bucket ? "Notes, budget, or ideas (optional)" : "Where we left off (optional)"}
+        aria-label={bucket ? "Plan notes" : "Where we left off"}
         onInput={(e) => {
           noteRef.current = (e.target as HTMLInputElement).value;
           setNote(noteRef.current);
@@ -532,7 +587,7 @@ function ProgressBox({
   );
 }
 
-function TakeInput({ initial, onSave }: { initial: string; onSave: (t: string) => void }) {
+function TakeInput({ initial, placeholder = "Your hot take (optional)", onSave }: { initial: string; placeholder?: string; onSave: (t: string) => void }) {
   const [text, setText] = useState(initial);
   const saved = useRef(initial);
   const textRef = useRef(text);
@@ -562,7 +617,7 @@ function TakeInput({ initial, onSave }: { initial: string; onSave: (t: string) =
         class="take-input"
         value={text}
         maxLength={280}
-        placeholder="Your hot take (optional)"
+        placeholder={placeholder}
         onInput={(e) => { textRef.current = (e.target as HTMLInputElement).value; setText(textRef.current); }}
         onBlur={flush}
         onKeyDown={(e) => {
@@ -570,6 +625,63 @@ function TakeInput({ initial, onSave }: { initial: string; onSave: (t: string) =
         }}
       />
     </div>
+  );
+}
+
+type BucketEditPatch = { title: string; sub?: string; url?: string; bcat?: BucketCat };
+
+function BucketEditForm({
+  initial,
+  onDone,
+}: {
+  initial: { title: string; sub?: string; url?: string; bcat?: BucketCat };
+  onDone: (p: BucketEditPatch | null) => void;
+}) {
+  const [title, setTitle] = useState(initial.title);
+  const [sub, setSub] = useState(initial.sub ?? "");
+  const [url, setUrl] = useState(initial.url ?? "");
+  const [bcat, setBcat] = useState<BucketCat | undefined>(initial.bcat);
+  const [err, setErr] = useState("");
+  const submit = (e: Event) => {
+    e.preventDefault();
+    if (!title.trim()) return setErr("Give it a title.");
+    const u = url.trim();
+    const fixed = u ? safeUrl(/^https?:\/\//i.test(u) ? u : "https://" + u) : undefined;
+    if (u && !fixed) return setErr("That link doesn't look right.");
+    onDone({ title: title.trim(), sub: sub.trim() || undefined, url: fixed, bcat });
+  };
+  return (
+    <form class="edit-form" onSubmit={submit}>
+      <label class="field">
+        <span>Goal</span>
+        <input value={title} maxLength={200} onInput={(e) => setTitle((e.target as HTMLInputElement).value)} autoFocus />
+      </label>
+      <label class="field">
+        <span>Where or note (optional)</span>
+        <input value={sub} maxLength={160} placeholder="e.g. Kyoto, Japan" onInput={(e) => setSub((e.target as HTMLInputElement).value)} />
+      </label>
+      <label class="field">
+        <span>Link (optional)</span>
+        <input value={url} placeholder="https://…" onInput={(e) => setUrl((e.target as HTMLInputElement).value)} />
+      </label>
+      <div class="chips" role="group" aria-label="Category">
+        {BUCKET_CATS.map((c) => (
+          <button type="button" aria-pressed={bcat === c} key={c} class={cx("chip", bcat === c && "is-on")} onClick={() => setBcat(bcat === c ? undefined : c)}>
+            <BucketIcon cat={c} size={13} />
+            {BUCKET_CAT_LABEL[c]}
+          </button>
+        ))}
+      </div>
+      {err && <p class="form-err">{err}</p>}
+      <div class="row-end">
+        <button type="button" class="btn btn--ghost btn--sm" onClick={() => onDone(null)}>
+          Cancel
+        </button>
+        <button type="submit" class="btn btn--primary btn--sm">
+          Save
+        </button>
+      </div>
+    </form>
   );
 }
 

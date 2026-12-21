@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { ArrowUp, ArrowUpDown, BookOpen, ChevronDown, CircleCheck, CircleDashed, CirclePlay, Dices, ListOrdered, Plus } from "lucide-preact";
+import { ArrowUp, ArrowUpDown, BookOpen, Check, ChevronDown, CircleCheck, CircleDashed, CirclePlay, Compass, Dices, ExternalLink, ListOrdered, MapPin, Plus, Sparkles } from "lucide-preact";
 import { app, channelFor, openModal, toast, useApp } from "../core/store";
 import { getRoom, reorderNext, setProgress, setStatus, toggleVote } from "../core/engine";
-import { CATS, CAT_LABEL, SHELF_STATUS_INFO, shelfOf, type Shelf, bumpProgress, catOf, colorOf, type Cat, type Status } from "../core/model";
+import { BUCKET_CATS, BUCKET_CAT_LABEL, CATS, CAT_LABEL, SHELF_STATUS_INFO, STATUSES, shelfOf, type BucketCat, type Shelf, bumpProgress, catOf, colorOf, type Cat, type Status } from "../core/model";
 import { shelfItems, type Item, type RoomView } from "../core/crdt";
 import { sfx } from "../core/sfx";
-import { Empty, KindIcon, Poster, RatingChip, centerOf, confetti, cx, reduceMotion, tip, useFlip } from "./common";
+import { BucketIcon, Empty, KindIcon, Poster, RatingChip, centerOf, confetti, cx, reduceMotion, tip, useFlip } from "./common";
 
 const MOVE_ICON: Record<Status, typeof ListOrdered> = {
   next: ListOrdered,
@@ -23,24 +23,27 @@ export function VoteButton({ tag, item, view, me, showNames }: {
   me: string;
   showNames?: boolean;
 }) {
-  if (item.status.st !== "next" && item.status.st !== "backlog") return null;
+  const isBucket = !!item.bucket;
+  const canVote = item.status.st === "next" || item.status.st === "backlog" || (isBucket && item.status.st === "watching");
+  if (!canVote) return null;
   const voted = item.votes.includes(me);
   const names = item.votes.map((pub) => pub === me ? "You" : view.memberMap.get(pub)?.name ?? "Someone");
-  const vote = `Vote to ${shelfOf(item)} this next`;
-  const label = `${voted ? "Remove vote for" : vote + " ·"} ${item.title} · ${names.length ? names.length + " voted: " + names.join(", ") : "No votes yet"}`;
+  const vote = isBucket ? "Count me in" : `Vote to ${shelfOf(item)} this next`;
+  const label = `${voted ? (isBucket ? "Leave" : "Remove vote for") : vote + " ·"} ${item.title} · ${names.length ? names.length + (isBucket ? " down: " : " voted: ") + names.join(", ") : isBucket ? "Nobody yet" : "No votes yet"}`;
   const button = (
     <button type="button" class={cx("chip upvote", voted && "is-on")} aria-pressed={voted} {...tip(label)}
       onClick={(e) => {
         e.stopPropagation();
         toggleVote(tag, item.id);
       }}>
-      <ArrowUp size={15} />{names.length}
+      <ArrowUp size={15} />
+      {isBucket ? (names.length ? `${names.length} down` : "I'm down") : names.length}
     </button>
   );
   return showNames ? (
     <div class="sheet-voters">
       {button}
-      <span>{names.length ? names.join(", ") : vote}</span>
+      <span>{names.length ? `${names.join(", ")}${isBucket ? " down" : ""}` : isBucket ? "Say you're in for this" : vote}</span>
     </div>
   ) : button;
 }
@@ -58,6 +61,7 @@ export function moveItem(tag: string, item: Item, st: Status, from?: Element | n
 }
 
 export function Board({ tag, view, shelf, status, filter }: { tag: string; view: RoomView; shelf: Shelf; status: Status; filter: string }) {
+  const isBucket = shelf === "bucket";
   const items = shelfItems(view, shelf)[status];
   const info = SHELF_STATUS_INFO[shelf][status];
   const tags = useMemo(() => [...new Set(items.flatMap((i) => i.tags))].sort(), [items]);
@@ -66,6 +70,7 @@ export function Board({ tag, view, shelf, status, filter }: { tag: string; view:
     if (mood && !tags.includes(mood)) setMood("");
   }, [tags, mood]);
   const [kind, setKind] = useState<Cat | "all">("all");
+  const [bcat, setBcat] = useState<BucketCat | "all">("all");
   const [sort, setSort] = useState<SortKey>("default");
   const [spotId, setSpotId] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
@@ -75,16 +80,34 @@ export function Board({ tag, view, shelf, status, filter }: { tag: string; view:
   const [dropAt, setDropAt] = useState<string | null | undefined>(undefined);
   const synced = useApp((s) => s.synced[tag]);
 
+  const bucketStats = useMemo(() => {
+    if (!isBucket) return null;
+    const total = STATUSES.reduce((n, st) => n + view.bucketByStatus[st].length, 0);
+    const done = view.bucketByStatus.done.length;
+    return { total, done, pct: total ? Math.round((done / total) * 100) : 0 };
+  }, [isBucket, view]);
+
   const kinds = useMemo(() => {
+    if (isBucket) return [];
     const present = new Set<Cat>();
     for (const it of items) present.add(catOf(it));
     return CATS.filter((c) => present.has(c));
-  }, [items]);
+  }, [items, isBucket]);
 
-  // Reset kind filter if that kind disappears from this channel.
+  const bcats = useMemo(() => {
+    if (!isBucket) return [];
+    const present = new Set<BucketCat>();
+    for (const it of items) if (it.bcat) present.add(it.bcat);
+    return BUCKET_CATS.filter((c) => present.has(c));
+  }, [items, isBucket]);
+
+  // Reset kind/category filter if it disappears from this channel.
   useEffect(() => {
     if (kind !== "all" && !kinds.includes(kind)) setKind("all");
   }, [kinds, kind]);
+  useEffect(() => {
+    if (bcat !== "all" && !bcats.includes(bcat)) setBcat("all");
+  }, [bcats, bcat]);
 
   useEffect(() => {
     return () => {
@@ -95,10 +118,16 @@ export function Board({ tag, view, shelf, status, filter }: { tag: string; view:
   const f = filter.trim().toLowerCase();
   const shown = useMemo(() => {
     let list = items;
-    if (kind !== "all") list = list.filter((i) => catOf(i) === kind);
+    if (!isBucket && kind !== "all") list = list.filter((i) => catOf(i) === kind);
+    if (isBucket && bcat !== "all") list = list.filter((i) => i.bcat === bcat);
     if (mood) list = list.filter((i) => i.tags.includes(mood));
     const query = f.replace(/\s+/g, "-");
-    if (f) list = list.filter((i) => i.title.toLowerCase().includes(f) || i.tags.some((t) => t.includes(query)));
+    if (f) list = list.filter((i) =>
+      i.title.toLowerCase().includes(f) ||
+      (i.sub && i.sub.toLowerCase().includes(f)) ||
+      (i.bcat && BUCKET_CAT_LABEL[i.bcat].toLowerCase().includes(f)) ||
+      i.tags.some((t) => t.includes(query)),
+    );
     if (sort === "default") return list;
     const copy = [...list];
     // Stable sort preserves the original queue or recent order for ties.
@@ -107,7 +136,7 @@ export function Board({ tag, view, shelf, status, filter }: { tag: string; view:
     else if (sort === "year") copy.sort((a, b) => (b.year ?? -1) - (a.year ?? -1) || a.title.localeCompare(b.title));
     else if (sort === "az") copy.sort((a, b) => a.title.localeCompare(b.title));
     return copy;
-  }, [items, kind, mood, f, sort]);
+  }, [items, isBucket, kind, bcat, mood, f, sort]);
 
   useFlip(gridRef, shown.map((i) => i.id).join(","));
 
@@ -159,15 +188,18 @@ export function Board({ tag, view, shelf, status, filter }: { tag: string; view:
         </div>
       );
     return (
-      <Empty title={info.label + " is empty"} text={info.empty} face={status === "done" ? "sleepy" : "woah"}>
-        <button class="btn btn--primary" onClick={() => openModal({ type: "add" })}>
-          <Plus size={18} /> Add something
-        </button>
-      </Empty>
+      <>
+        {bucketStats && bucketStats.total > 0 && <BucketMeter stats={bucketStats} />}
+        <Empty title={info.label + " is empty"} text={info.empty} face={status === "done" ? "sleepy" : "woah"}>
+          <button class="btn btn--primary" onClick={() => openModal({ type: "add" })}>
+            <Plus size={18} /> {isBucket ? "Add a goal" : "Add something"}
+          </button>
+        </Empty>
+      </>
     );
   }
 
-  const canDrag = status === "next" && !f && !mood && kind === "all" && sort === "default";
+  const canDrag = status === "next" && !f && !mood && kind === "all" && bcat === "all" && sort === "default";
   const canPick = (status === "next" || status === "backlog") && shown.length >= 2;
   const showTools = items.length >= 2;
 
@@ -182,9 +214,10 @@ export function Board({ tag, view, shelf, status, filter }: { tag: string; view:
 
   return (
     <>
+      {bucketStats && bucketStats.total > 0 && <BucketMeter stats={bucketStats} />}
       {showTools && (
         <div class="board-tools">
-          {kinds.length >= 2 && (
+          {!isBucket && kinds.length >= 2 && (
             <div class="chips board-kinds" role="group" aria-label="Filter by type">
               <button
                 class={cx("chip", kind === "all" && "is-on")}
@@ -210,9 +243,35 @@ export function Board({ tag, view, shelf, status, filter }: { tag: string; view:
               ))}
             </div>
           )}
+          {isBucket && bcats.length >= 2 && (
+            <div class="chips board-kinds" role="group" aria-label="Filter by category">
+              <button
+                class={cx("chip", bcat === "all" && "is-on")}
+                onClick={() => {
+                  sfx.tap();
+                  setBcat("all");
+                }}
+              >
+                All
+              </button>
+              {bcats.map((c) => (
+                <button
+                  key={c}
+                  class={cx("chip", bcat === c && "is-on")}
+                  onClick={() => {
+                    sfx.tap();
+                    setBcat(bcat === c ? "all" : c);
+                  }}
+                >
+                  <BucketIcon cat={c} size={13} />
+                  {BUCKET_CAT_LABEL[c]}
+                </button>
+              ))}
+            </div>
+          )}
           <div class="board-right">
             {canPick && (
-              <button class="chip chip--pick" disabled={picking} onClick={pickRandom} {...tip(`Pick a random title to ${shelf}`)}>
+              <button class="chip chip--pick" disabled={picking} onClick={pickRandom} {...tip(isBucket ? "Pick a random goal to do" : `Pick a random title to ${shelf}`)}>
                 <Dices size={14} class={cx(picking && "spin")} />
                 Pick one
               </button>
@@ -229,9 +288,9 @@ export function Board({ tag, view, shelf, status, filter }: { tag: string; view:
                 }}
               >
                 <option value="default">{status === "next" ? "Queue order" : "Recent"}</option>
-                {(status === "next" || status === "backlog") && <option value="votes">Most voted</option>}
+                {(status === "next" || status === "backlog" || (isBucket && status === "watching")) && <option value="votes">Most voted</option>}
                 <option value="rating">Highest rated</option>
-                <option value="year">Newest year</option>
+                {!isBucket && <option value="year">Newest year</option>}
                 <option value="az">A–Z</option>
               </select>
               <ChevronDown size={13} class="sort-chev" />
@@ -250,14 +309,49 @@ export function Board({ tag, view, shelf, status, filter }: { tag: string; view:
       {!shown.length ? (
         <Empty
           title="No matches"
-          text={f ? `Nothing here matches “${filter}”.` : "Try another type or tag."}
+          text={f ? `Nothing here matches “${filter}”.` : isBucket ? "Try another category or tag." : "Try another type or tag."}
         >
-          {(kind !== "all" || mood) && (
-            <button class="btn btn--ghost btn--sm" onClick={() => { setKind("all"); setMood(""); }}>
-              Clear type and tag
+          {(kind !== "all" || bcat !== "all" || mood) && (
+            <button class="btn btn--ghost btn--sm" onClick={() => { setKind("all"); setBcat("all"); setMood(""); }}>
+              {isBucket ? "Clear filters" : "Clear type and tag"}
             </button>
           )}
         </Empty>
+      ) : isBucket ? (
+        <div
+          class="bucket-list"
+          ref={gridRef}
+          key={status}
+          onDragOver={(e) => canDrag && e.preventDefault()}
+          onDrop={(e) => {
+            if (!canDrag) return;
+            e.preventDefault();
+            commitDrop();
+          }}
+        >
+          {shown.map((item, i) => (
+            <BucketCard
+              key={item.id}
+              tag={tag}
+              item={item}
+              index={i}
+              view={view}
+              rank={canDrag ? i + 1 : undefined}
+              draggable={canDrag}
+              dragging={dragId === item.id}
+              spotlight={spotId === item.id}
+              dropBefore={canDrag && dragId !== null && dropAt === item.id && dragId !== item.id}
+              dropAfter={canDrag && dragId !== null && dropAt === null && i === shown.length - 1 && dragId !== item.id}
+              onDragStart={() => setDragId(item.id)}
+              onDragOver={(before) => setDropAt(before ? item.id : shown[i + 1]?.id ?? null)}
+              onDrop={commitDrop}
+              onDragEnd={() => {
+                setDragId(null);
+                setDropAt(undefined);
+              }}
+            />
+          ))}
+        </div>
       ) : (
         <div
           class="grid"
@@ -295,6 +389,182 @@ export function Board({ tag, view, shelf, status, filter }: { tag: string; view:
         </div>
       )}
     </>
+  );
+}
+
+function BucketMeter({ stats }: { stats: { total: number; done: number; pct: number } }) {
+  return (
+    <div class="bucket-meter" aria-label={`Bucketlist progress: ${stats.done} of ${stats.total} checked off`}>
+      <div class="bucket-meter-top">
+        <span class="bucket-meter-lbl">
+          <Sparkles size={14} />
+          <b>{stats.done}</b> of <b>{stats.total}</b> checked off
+        </span>
+        <span class="bucket-meter-pct">{stats.pct}%</span>
+      </div>
+      <div class="bucket-meter-track">
+        <div class="bucket-meter-fill" style={{ width: `${stats.pct}%` }} />
+      </div>
+    </div>
+  );
+}
+
+function BucketCard(props: {
+  tag: string;
+  item: Item;
+  index: number;
+  view: RoomView;
+  rank?: number;
+  draggable: boolean;
+  dragging: boolean;
+  spotlight: boolean;
+  dropBefore: boolean;
+  dropAfter: boolean;
+  onDragStart: () => void;
+  onDragOver: (before: boolean) => void;
+  onDrop: () => void;
+  onDragEnd: () => void;
+}) {
+  const { item, tag, view } = props;
+  const me = useApp((s) => s.me?.pub ?? "");
+  const isDone = item.status.st === "done";
+  const count = Object.keys(item.ratings).length;
+  const ref = useRef<HTMLDivElement>(null);
+
+  const toggleCheck = (e: Event) => {
+    e.stopPropagation();
+    const nextSt: Status = isDone ? "backlog" : "done";
+    moveItem(tag, item, nextSt, e.currentTarget as Element);
+  };
+
+  return (
+    <div
+      ref={ref}
+      data-flip={item.id}
+      class={cx("bcard", isDone && "is-done", props.dragging && "is-dragging", props.dropBefore && "is-drop", props.dropAfter && "is-drop-after", props.spotlight && "is-spot")}
+      style={{ "--i": Math.min(props.index, 14) }}
+      draggable={props.draggable}
+      onDragStart={(e) => {
+        e.dataTransfer?.setData("text/plain", item.id);
+        if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+        props.onDragStart();
+      }}
+      onDragOver={(e) => {
+        if (!props.draggable) return;
+        e.preventDefault();
+        const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+        props.onDragOver(e.clientY < r.top + r.height / 2);
+      }}
+      onDrop={(e) => {
+        if (!props.draggable) return;
+        e.preventDefault();
+        e.stopPropagation();
+        props.onDrop();
+      }}
+      onDragEnd={props.onDragEnd}
+    >
+      <button
+        type="button"
+        class={cx("bcheck", isDone && "is-on")}
+        role="checkbox"
+        aria-checked={isDone}
+        {...tip(isDone ? `Uncheck ${item.title}` : `Check off ${item.title}`)}
+        onClick={toggleCheck}
+      >
+        {isDone && <Check size={14} strokeWidth={3} />}
+      </button>
+
+      <button
+        type="button"
+        class="bcard-main"
+        onClick={() => {
+          sfx.open();
+          openModal({ type: "item", id: item.id });
+        }}
+      >
+        <div class="bcard-head">
+          {props.rank !== undefined && <span class="bcard-rank">#{props.rank}</span>}
+          <span class="bcard-title">{item.title}</span>
+          {item.avg !== null && <RatingChip value={item.avg} count={count} size="sm" />}
+        </div>
+        {(item.sub || item.bcat || item.progress?.at || item.tags.length > 0) && (
+          <div class="bcard-meta">
+            {item.bcat && (
+              <span class="bcard-cat">
+                <BucketIcon cat={item.bcat} size={12} />
+                {BUCKET_CAT_LABEL[item.bcat]}
+              </span>
+            )}
+            {item.sub && (
+              <span class="bcard-sub">
+                <MapPin size={12} />
+                {item.sub}
+              </span>
+            )}
+            {item.progress?.at && <span class="bcard-prog">{item.progress.at}</span>}
+            {item.tags.slice(0, 3).map((t) => (
+              <span key={t} class="bcard-tag">{t}</span>
+            ))}
+            {item.tags.length > 3 && <span class="bcard-tag">+{item.tags.length - 3}</span>}
+          </div>
+        )}
+      </button>
+
+      <div class="bcard-side">
+        {item.url && (
+          <a
+            class="icon-btn icon-btn--xs"
+            href={item.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            {...tip("Open link")}
+            onClick={(e) => {
+              e.stopPropagation();
+              sfx.tap();
+            }}
+          >
+            <ExternalLink size={14} />
+          </a>
+        )}
+        {item.status.st === "watching" && (
+          <button
+            type="button"
+            class="card-prog-bump"
+            {...tip(item.progress?.at ? `Bump to ${bumpProgress(item.progress.at, catOf(item), true)}` : `Start at ${bumpProgress(undefined, catOf(item), true)}`)}
+            onClick={(e) => {
+              e.stopPropagation();
+              sfx.tap();
+              const nextAt = bumpProgress(item.progress?.at, catOf(item), true);
+              setProgress(tag, item.id, { at: nextAt, ...(item.progress?.note ? { note: item.progress.note } : {}) });
+            }}
+          >
+            +1
+          </button>
+        )}
+        <VoteButton tag={tag} item={item} view={view} me={me} />
+        <div class="bcard-acts">
+          {(["next", "watching", "backlog", "done"] as Status[])
+            .filter((st) => st !== item.status.st)
+            .map((st) => {
+              const I = st === "watching" ? Compass : st === "backlog" ? Sparkles : MOVE_ICON[st];
+              return (
+                <button
+                  key={st}
+                  type="button"
+                  class={cx("bcard-act", st === "done" && "is-done")}
+                  {...tip("Move to " + SHELF_STATUS_INFO.bucket[st].label)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    moveItem(tag, item, st, e.currentTarget);
+                  }}
+                >
+                  <I size={14} />
+                </button>
+              );
+            })}
+        </div>
+      </div>
+    </div>
   );
 }
 

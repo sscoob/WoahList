@@ -5,14 +5,16 @@ import { STATUSES, type Shelf, type Status } from "./model";
 import type { ThemePref } from "./theme";
 import type { PartyPing } from "./party";
 
-type BoardChannel = Status | `read-${Status}`;
+type BoardChannel = Status | `read-${Status}` | `bucket-${Status}`;
 export const TOGETHER = ["live", "sites", "activity", "people"] as const;
 export type Channel = BoardChannel | typeof TOGETHER[number];
 
-export const channelFor = (shelf: Shelf, st: Status): BoardChannel => shelf === "read" ? `read-${st}` : st;
+export const channelFor = (shelf: Shelf, st: Status): BoardChannel =>
+  shelf === "read" ? `read-${st}` : shelf === "bucket" ? `bucket-${st}` : st;
 export const isBoardChannel = (ch: string): ch is BoardChannel =>
-  STATUSES.some((st) => ch === st || ch === channelFor("read", st));
-export const shelfOfChannel = (ch: Channel): Shelf => ch.startsWith("read-") ? "read" : "watch";
+  STATUSES.some((st) => ch === st || ch === channelFor("read", st) || ch === channelFor("bucket", st));
+export const shelfOfChannel = (ch: Channel): Shelf =>
+  ch.startsWith("bucket-") ? "bucket" : ch.startsWith("read-") ? "read" : "watch";
 export const statusOfChannel = (ch: Channel): Status =>
   STATUSES.find((st) => channelFor(shelfOfChannel(ch), st) === ch) ?? "next";
 

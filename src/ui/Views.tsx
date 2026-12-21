@@ -91,8 +91,13 @@ function dayLabel(t: number) {
 function actText(a: Act, view: RoomView) {
   switch (a.type) {
     case "added":
-      return <>added {title(a, view)}</>;
+      return a.shelf === "bucket" ? <>added {title(a, view)} to Bucketlist</> : <>added {title(a, view)}</>;
     case "moved":
+      if (a.shelf === "bucket") {
+        if (a.status === "done") return <>checked off {title(a, view)}</>;
+        if (a.status === "watching") return <>started working on {title(a, view)}</>;
+        return <>moved {title(a, view)} to {SHELF_STATUS_INFO.bucket[a.status!].label}</>;
+      }
       return a.status === "done" ? <>finished {title(a, view)}</> : a.status === "watching" && a.shelf === "watch" ? <>started watching {title(a, view)}</> : <>moved {title(a, view)} to {SHELF_STATUS_INFO[a.shelf ?? "watch"][a.status!].label}</>;
     case "rated":
       return <>rated {title(a, view)}</>;

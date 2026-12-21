@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { ComponentChildren, RefObject } from "preact";
-import { BookImage, BookOpen, BookText, Film, Gamepad2, Shapes, Tv, Video, Sparkles, X } from "lucide-preact";
-import { colorOf, fmtRating, ratingColor, type Cat } from "../core/model";
+import { BookImage, BookOpen, BookText, Film, Flag, Gamepad2, Mountain, Plane, Shapes, Target, Tv, Users, Utensils, Video, Sparkles, X } from "lucide-preact";
+import { colorOf, fmtRating, ratingColor, type BucketCat, type Cat } from "../core/model";
 import { closeModal, toast } from "../core/store";
 import { sfx } from "../core/sfx";
 
@@ -75,6 +75,20 @@ const KIND_ICON: Record<Cat, typeof Film> = {
 /** Icon for a type. Pass catOf(item) so manga, novels etc. get their own icon. */
 export function KindIcon({ kind, size = 14 }: { kind: Cat; size?: number }) {
   const I = KIND_ICON[kind] ?? Shapes;
+  return <I size={size} strokeWidth={2} />;
+}
+
+const BUCKET_ICON: Record<BucketCat, typeof Flag> = {
+  travel: Plane,
+  adventure: Mountain,
+  food: Utensils,
+  hangout: Users,
+  skill: Target,
+  milestone: Flag,
+};
+
+export function BucketIcon({ cat, size = 14 }: { cat?: BucketCat; size?: number }) {
+  const I = (cat && BUCKET_ICON[cat]) || Sparkles;
   return <I size={size} strokeWidth={2} />;
 }
 

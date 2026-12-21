@@ -15,13 +15,27 @@
 //   m:<pub>              Member                       only <pub>
 
 export type Status = "next" | "watching" | "backlog" | "done";
-export type Shelf = "watch" | "read";
-export const SHELF_LABEL = { watch: "Watchlist", read: "Readlist" };
+export type Shelf = "watch" | "read" | "bucket";
+export const SHELVES: Shelf[] = ["watch", "read", "bucket"];
+export const SHELF_LABEL: Record<Shelf, string> = { watch: "Watchlist", read: "Readlist", bucket: "Bucketlist" };
 export type Kind = "movie" | "show" | "anime" | "video" | "book" | "game" | "other";
 /** Finer reading format. Only stored with kind "book" (older apps just show "Book"). */
 export type Fmt = "manga" | "manhwa" | "manhua" | "comic" | "novel" | "lnovel" | "wnovel";
+/** Bucketlist category. Only stored with bucket: true (older apps just show "Other"). */
+export type BucketCat = "travel" | "food" | "adventure" | "skill" | "hangout" | "milestone";
 /** What the UI shows: the kind, or the reading format for books. */
 export type Cat = Kind | Fmt;
+
+export const BUCKET_CATS: BucketCat[] = ["travel", "adventure", "food", "hangout", "skill", "milestone"];
+export const BUCKET_CAT_LABEL: Record<BucketCat, string> = {
+  travel: "Travel",
+  adventure: "Adventure",
+  food: "Food",
+  hangout: "Hangout",
+  skill: "Skill",
+  milestone: "Milestone",
+};
+export const isBucketCat = (c: unknown): c is BucketCat => BUCKET_CATS.includes(c as BucketCat);
 
 export const MAX_TAGS = 5;
 export function normalizeTags(raw: readonly unknown[]): string[] {
@@ -39,6 +53,8 @@ export interface ItemBase {
   title: string;
   kind: Kind;
   fmt?: Fmt;
+  bucket?: true;
+  bcat?: BucketCat;
   year?: number;
   poster?: string;
   url?: string;
@@ -142,6 +158,28 @@ export const SHELF_STATUS_INFO: Record<Shelf, typeof STATUS_INFO> = {
       empty: "Mark a title as Finished when you reach the last page.",
     },
   },
+  bucket: {
+    next: {
+      label: "Up Next", short: "Next",
+      hint: "What we're doing next, in order.",
+      empty: "Queue a dream from Someday, or add a new bucket list goal.",
+    },
+    watching: {
+      label: "In Progress", short: "Doing",
+      hint: "Being planned or already underway.",
+      empty: "Move a goal here once you start planning or working on it.",
+    },
+    backlog: {
+      label: "Someday", short: "Someday",
+      hint: "Places to go, things to try, and wild ideas for later.",
+      empty: "Add trips, food spots, adventures, or milestones to do together.",
+    },
+    done: {
+      label: "Checked Off", short: "Done",
+      hint: "Memories made. Rate how it went.",
+      empty: "Check off a goal when you finally do it.",
+    },
+  },
 };
 
 export const KIND_LABEL: Record<Kind, string> = {
@@ -175,7 +213,8 @@ export const catOf = (i: { kind: Kind; fmt?: Fmt }): Cat => (i.kind === "book" &
 export const isFmt = (c: unknown): c is Fmt => FMTS.includes(c as Fmt);
 export const splitCat = (c: Cat): { kind: Kind; fmt?: Fmt } => (isFmt(c) ? { kind: "book", fmt: c } : { kind: c });
 export const isReading = (c: Cat) => c === "book" || isFmt(c);
-export const shelfOf = (item: Pick<ItemBase, "kind" | "fmt">): Shelf => isReading(catOf(item)) ? "read" : "watch";
+export const shelfOf = (item: Pick<ItemBase, "kind" | "fmt" | "bucket">): Shelf =>
+  item.bucket ? "bucket" : isReading(catOf(item)) ? "read" : "watch";
 
 /** Member and watchlist colors. Index is what's stored. */
 export const COLORS = ["#ffc53d", "#ff6b6b", "#ff8fd0", "#b18cff", "#5b8cff", "#3dd6f5", "#3ddc97", "#a3e635", "#f2f2f2"];
@@ -220,7 +259,8 @@ export function fmtRating(v: number): string {
   return Number.isInteger(v) ? String(v) : v.toFixed(1);
 }
 
-function defaultProgress(cat: Cat): string {
+function defaultProgress(cat: Cat, bucket?: boolean): string {
+  if (bucket) return "Step 1";
   if (cat === "show" || cat === "anime") return "S1 E1";
   if (isReading(cat)) return "Ch. 1";
   if (cat === "game") return "Part 1";
@@ -228,9 +268,9 @@ function defaultProgress(cat: Cat): string {
 }
 
 /** Smartly increments the trailing number (e.g. "S2 E5" -> "S2 E6", "Ch. 42" -> "Ch. 43"), or initializes by category. */
-export function bumpProgress(cur: string | undefined, cat: Cat): string {
+export function bumpProgress(cur: string | undefined, cat: Cat, bucket?: boolean): string {
   const s = cur?.trim() ?? "";
-  if (!s) return defaultProgress(cat);
+  if (!s) return defaultProgress(cat, bucket);
   const clock = s.match(/^(\d{1,6}):(?:([0-5]\d):)?59$/);
   if (clock) {
     const [, first, middle] = clock;

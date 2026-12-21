@@ -16,6 +16,7 @@ import {
   RATING_MAX,
   RATING_MIN,
   STATUSES,
+  isBucketCat,
   isFmt,
   normalizeTags,
 } from "./model";
@@ -63,6 +64,10 @@ export function cleanItemFields(v: unknown): ItemFields | undefined {
   if (!o || !title || !KINDS.includes(o.kind as Kind)) return undefined;
   const item: ItemFields = { title, kind: o.kind as Kind };
   if (item.kind === "book" && isFmt(o.fmt)) item.fmt = o.fmt;
+  if (o.bucket === true) {
+    item.bucket = true;
+    if (isBucketCat(o.bcat)) item.bcat = o.bcat;
+  }
   const year = int(o.year, 1800, 2300);
   if (year) item.year = year;
   const poster = safeUrl(o.poster, true);
@@ -259,6 +264,7 @@ export interface RoomView {
   byStatus: Record<Status, Item[]>;
   watchByStatus: Record<Status, Item[]>;
   readByStatus: Record<Status, Item[]>;
+  bucketByStatus: Record<Status, Item[]>;
   sites: SiteView[];
   members: MemberView[];
   memberMap: Map<string, MemberView>;
@@ -267,7 +273,7 @@ export interface RoomView {
 }
 
 export const shelfItems = (view: RoomView, shelf: Shelf) =>
-  shelf === "read" ? view.readByStatus : view.watchByStatus;
+  shelf === "read" ? view.readByStatus : shelf === "bucket" ? view.bucketByStatus : view.watchByStatus;
 
 export function deriveView(win: Map<string, Winner>): RoomView {
   let maxT = 0;
@@ -367,8 +373,12 @@ export function deriveView(win: Map<string, Winner>): RoomView {
     byStatus[st].sort((a, b) => b.status.at - a.status.at || a.id.localeCompare(b.id));
   const watchByStatus: Record<Status, Item[]> = { next: [], watching: [], backlog: [], done: [] };
   const readByStatus: Record<Status, Item[]> = { next: [], watching: [], backlog: [], done: [] };
+  const bucketByStatus: Record<Status, Item[]> = { next: [], watching: [], backlog: [], done: [] };
   for (const st of STATUSES) {
-    for (const item of byStatus[st]) (shelfOf(item) === "read" ? readByStatus : watchByStatus)[st].push(item);
+    for (const item of byStatus[st]) {
+      const sh = shelfOf(item);
+      (sh === "read" ? readByStatus : sh === "bucket" ? bucketByStatus : watchByStatus)[st].push(item);
+    }
   }
   sites.sort((a, b) => a.t - b.t || a.id.localeCompare(b.id));
   members.sort((a, b) => a.name.localeCompare(b.name));
@@ -378,7 +388,7 @@ export function deriveView(win: Map<string, Winner>): RoomView {
   const titleOf = (id: string) => (bases.get(id)?.v as ItemBase | undefined)?.title;
   for (const [id, w] of bases) {
     const b = w.v as ItemBase;
-    activity.push({ key: "i:" + id, type: "added", by: b.by, t: b.at, itemId: id, title: b.title });
+    activity.push({ key: "i:" + id, type: "added", by: b.by, t: b.at, itemId: id, title: b.title, shelf: shelfOf(b) });
   }
   for (const [id, w] of statuses) {
     const s = w.v as StatusVal;
@@ -430,6 +440,7 @@ export function deriveView(win: Map<string, Winner>): RoomView {
     byStatus,
     watchByStatus,
     readByStatus,
+    bucketByStatus,
     sites,
     members,
     memberMap: new Map(members.map((m) => [m.pub, m])),

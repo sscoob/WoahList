@@ -3,7 +3,7 @@ import { generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import { hex, unhex, importKey, sealJson, openJson, hash36, randomBytes } from "./crypto";
 import { decodeCode, decodeTransfer, encodeCode, encodeTransfer, newSecret, roomKeys } from "./invite";
 import { computeNextOrder, deriveView, putWinner, sanitizeRegs, cleanValue, shelfItems, type RoomView, type Item } from "./crdt";
-import { shelfOf } from "./model";
+import { shelfOf, type BucketCat } from "./model";
 import type { ItemBase, Meta, ProgressVal, Regs, Status, Winner, Member } from "./model";
 import * as relay from "./relay";
 import type { Event } from "./relay";
@@ -1097,13 +1097,36 @@ export function addCustom(tag: string, title: string, kind: ItemBase["kind"], ur
   return id;
 }
 
-export function editItem(tag: string, item: Item, patch: Partial<Pick<ItemBase, "title" | "url" | "kind" | "fmt">>) {
+export function addBucketItem(
+  tag: string,
+  input: { title: string; bcat?: BucketCat; sub?: string; url?: string },
+  st: Status,
+) {
+  const title = input.title.trim().slice(0, 200);
+  if (!title) return null;
+  const id = "b" + hex(randomBytes(6));
+  const now = Date.now();
+  const base: ItemBase = { title, kind: "other", bucket: true, by: myPub(), at: now };
+  if (input.bcat) base.bcat = input.bcat;
+  const sub = input.sub?.trim().slice(0, 160);
+  if (sub) base.sub = sub;
+  if (input.url) base.url = input.url;
+  write(tag, [
+    ["i:" + id, base],
+    ["s:" + id, { st, at: now, q: now }],
+  ]);
+  return id;
+}
+
+export function editItem(tag: string, item: Item, patch: Partial<Pick<ItemBase, "title" | "url" | "kind" | "fmt" | "bcat" | "sub">>) {
   const base: ItemBase = {
     title: item.title,
     kind: item.kind,
     by: item.by,
     at: item.at,
     ...(item.fmt ? { fmt: item.fmt } : {}),
+    ...(item.bucket ? { bucket: true } : {}),
+    ...(item.bucket && item.bcat ? { bcat: item.bcat } : {}),
     ...(item.year ? { year: item.year } : {}),
     ...(item.poster ? { poster: item.poster } : {}),
     ...(item.url ? { url: item.url } : {}),
@@ -1112,7 +1135,10 @@ export function editItem(tag: string, item: Item, patch: Partial<Pick<ItemBase, 
     ...patch,
   };
   if (!base.url) delete base.url;
+  if (!base.sub) delete base.sub;
   if (!base.fmt || base.kind !== "book") delete base.fmt;
+  if (!base.bucket) delete base.bcat;
+  else if (!base.bcat) delete base.bcat;
   write(tag, [["i:" + item.id, base]]);
 }
 
@@ -1176,7 +1202,9 @@ export function setTags(tag: string, id: string, tags: string[]) {
 
 export function toggleVote(tag: string, id: string) {
   const item = getRoom(tag)?.byId.get(id);
-  if (!item || !me || (item.status.st !== "next" && item.status.st !== "backlog")) return;
+  if (!item || !me) return;
+  const ok = item.status.st === "next" || item.status.st === "backlog" || (item.bucket && item.status.st === "watching");
+  if (!ok) return;
   write(tag, [[`v:${id}:${me.pub}`, item.votes.includes(me.pub) ? null : true]]);
   sfx.tap();
 }

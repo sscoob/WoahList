@@ -1,6 +1,15 @@
 // Newest first. The first note of the current version shows in the "Updated" toast.
 export const CHANGELOG: { version: string; date: string; notes: string[] }[] = [
   {
+    version: "0.8.0",
+    date: "2026-12-21",
+    notes: [
+      "New Bucketlist: track trips, food spots, adventures and milestones with one-tap check-offs and a progress bar.",
+      "Fast goal entry with categories, places, links and ideas, plus crew “I'm down” votes.",
+      "Tap Watch, Read or Bucket on your phone, or press W / R / B on your computer to jump between them.",
+    ],
+  },
+  {
     version: "0.7.0",
     date: "2026-12-19",
     notes: [

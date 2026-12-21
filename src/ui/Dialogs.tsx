@@ -897,11 +897,11 @@ function InstallHelp() {
 }
 
 const SHORTCUTS: [string[], string][] = [
-  [["Ctrl+K", "/"], "Add a title or link"],
+  [["Ctrl+K", "/"], "Add a title, goal or link"],
   [["Ctrl+V"], "Paste any link directly onto a list"],
-  [["Ctrl+F"], "Filter titles in the current view"],
+  [["Ctrl+F"], "Filter items in the current view"],
   [["1 – 4"], "Switch tabs in the current list"],
-  [["R"], "Switch between Watchlist and Readlist"],
+  [["W", "R", "B"], "Switch between Watchlist, Readlist and Bucketlist"],
   [["5 – 8"], "Jump to Live, Sites, Activity, People"],
   [["[", "]"], "Switch between your shared lists"],
   [["F", "M"], "Full screen or mute while watching a stream"],

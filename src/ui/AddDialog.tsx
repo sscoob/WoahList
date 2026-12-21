@@ -1,14 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { Check, LoaderCircle, Plus, Search, X } from "lucide-preact";
+import { Check, LoaderCircle, Plus, Search, Sparkles, X } from "lucide-preact";
 import { channelFor, isBoardChannel, shelfOfChannel, statusOfChannel, closeModal, toast, useApp } from "../core/store";
-import { addResults, freshResults, getRoom, go } from "../core/engine";
-import { CAT_LABEL, STATUSES, SHELF_LABEL, SHELF_STATUS_INFO, shelfOf, catOf, splitCat, type Status } from "../core/model";
+import { addBucketItem, addResults, freshResults, getRoom, go } from "../core/engine";
+import { BUCKET_CATS, BUCKET_CAT_LABEL, CAT_LABEL, STATUSES, SHELF_LABEL, SHELF_STATUS_INFO, shelfOf, catOf, splitCat, type BucketCat, type Status } from "../core/model";
+import { safeUrl } from "../core/crdt";
 import { TABS, detailLine, idFor, isLink, norm, sameWork, search, splitTypeWord, tabOf, type Result } from "../core/search";
 import { sfx } from "../core/sfx";
-import { KindIcon, Poster, cx, tip } from "./common";
+import { BucketIcon, DlgHead, KindIcon, Poster, cx, tip } from "./common";
 
 const EXAMPLES = ["Inception", "Frieren", "Solo Leveling", "Severance", "Omniscient Reader", "Project Hail Mary"];
 const READ_EXAMPLES = ["Solo Leveling manhwa", "Frieren manga", "Omniscient Reader", "Project Hail Mary novel"];
+const BUCKET_IDEAS: { title: string; bcat: BucketCat }[] = [
+  { title: "Watch sunrise on a mountain", bcat: "adventure" },
+  { title: "Night road trip with no GPS", bcat: "travel" },
+  { title: "Try authentic ramen in Japan", bcat: "food" },
+  { title: "Stargazing camp together", bcat: "hangout" },
+  { title: "Cook a 3-course meal from scratch", bcat: "skill" },
+  { title: "Go to a live concert", bcat: "milestone" },
+];
 
 export function stableResults(early: Result[], final: Result[]) {
   const rest = [...final];
@@ -19,10 +28,203 @@ export function stableResults(early: Result[], final: Result[]) {
 }
 
 export function AddDialog({ initialQuery }: { initialQuery?: string }) {
+  const channel = useApp((s) => s.channel);
+  const [mode, setMode] = useState<"media" | "bucket">(shelfOfChannel(channel) === "bucket" ? "bucket" : "media");
+  if (mode === "bucket") {
+    return <BucketAddDialog initialQuery={initialQuery} onSwitchMedia={() => setMode("media")} />;
+  }
+  return <MediaAddDialog initialQuery={initialQuery} onSwitchBucket={() => setMode("bucket")} />;
+}
+
+function BucketAddDialog({ initialQuery, onSwitchMedia }: { initialQuery?: string; onSwitchMedia: () => void }) {
+  const tag = useApp((s) => s.active);
+  const channel = useApp((s) => s.channel);
+  const [title, setTitle] = useState(initialQuery && !isLink(initialQuery) ? initialQuery : "");
+  const [sub, setSub] = useState("");
+  const [url, setUrl] = useState(initialQuery && isLink(initialQuery) ? initialQuery : "");
+  const [bcat, setBcat] = useState<BucketCat | undefined>(undefined);
+  const [target, setTarget] = useState<Status>(shelfOfChannel(channel) === "bucket" ? statusOfChannel(channel) : "backlog");
+  const [err, setErr] = useState("");
+  const titleRef = useRef<HTMLInputElement>(null);
+
+  const submit = (e?: Event, keepOpen = false) => {
+    e?.preventDefault();
+    if (!tag) return;
+    const clean = title.trim();
+    if (!clean) {
+      setErr("Give your goal a title.");
+      titleRef.current?.focus();
+      return;
+    }
+    const rawUrl = url.trim();
+    const fixedUrl = rawUrl ? safeUrl(/^https?:\/\//i.test(rawUrl) ? rawUrl : "https://" + rawUrl) : undefined;
+    if (rawUrl && !fixedUrl) {
+      setErr("That link doesn't look right.");
+      return;
+    }
+    addBucketItem(tag, { title: clean, bcat, sub: sub.trim() || undefined, url: fixedUrl }, target);
+    sfx.success();
+    const ch = channelFor("bucket", target);
+    const jump = shelfOfChannel(channel) !== "bucket" || !isBoardChannel(channel);
+    toast(`Added ${clean} to Bucketlist · ${SHELF_STATUS_INFO.bucket[target].label}`, {
+      kind: "ok",
+      action: jump ? { label: "View", run: () => go(tag, ch) } : undefined,
+      ms: jump ? 6500 : 3500,
+    });
+    if (!jump && channel !== ch && !keepOpen) go(tag, ch);
+    if (keepOpen) {
+      setTitle("");
+      setSub("");
+      setUrl("");
+      setErr("");
+      titleRef.current?.focus();
+    } else {
+      closeModal();
+    }
+  };
+
+  return (
+    <div class="dlg bucket-add">
+      <DlgHead
+        title="Add to Bucketlist"
+        sub="Something to do, visit, try, or make happen together."
+      />
+      <form class="dlg-body" onSubmit={(e) => submit(e, false)}>
+        <label class="field">
+          <span>What do you want to do?</span>
+          <input
+            ref={titleRef}
+            value={title}
+            maxLength={200}
+            autoFocus
+            placeholder="e.g. Watch sunrise on a mountain"
+            onInput={(e) => {
+              setTitle((e.target as HTMLInputElement).value);
+              setErr("");
+            }}
+          />
+        </label>
+
+        {!title.trim() && (
+          <div class="bucket-ideas">
+            <span class="bucket-ideas-lbl"><Sparkles size={12} /> Ideas</span>
+            <div class="chips">
+              {BUCKET_IDEAS.map((idea) => (
+                <button
+                  type="button"
+                  key={idea.title}
+                  class="chip"
+                  onClick={() => {
+                    sfx.tap();
+                    setTitle(idea.title);
+                    setBcat(idea.bcat);
+                    setErr("");
+                    titleRef.current?.focus();
+                  }}
+                >
+                  <BucketIcon cat={idea.bcat} size={13} />
+                  {idea.title}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div class="field">
+          <span>Category (optional)</span>
+          <div class="chips" role="group" aria-label="Bucketlist category">
+            {BUCKET_CATS.map((c) => (
+              <button
+                type="button"
+                key={c}
+                aria-pressed={bcat === c}
+                class={cx("chip", bcat === c && "is-on")}
+                onClick={() => {
+                  sfx.tap();
+                  setBcat(bcat === c ? undefined : c);
+                }}
+              >
+                <BucketIcon cat={c} size={13} />
+                {BUCKET_CAT_LABEL[c]}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div class="bucket-row-2">
+          <label class="field">
+            <span>Where or note (optional)</span>
+            <input
+              value={sub}
+              maxLength={160}
+              placeholder="e.g. Kyoto, Japan · summer"
+              onInput={(e) => setSub((e.target as HTMLInputElement).value)}
+            />
+          </label>
+          <label class="field">
+            <span>Link (optional)</span>
+            <input
+              value={url}
+              placeholder="Maps, Airbnb, or inspo link"
+              onInput={(e) => {
+                setUrl((e.target as HTMLInputElement).value);
+                setErr("");
+              }}
+            />
+          </label>
+        </div>
+
+        <div class="field">
+          <span>Put in</span>
+          <div class="chips" role="radiogroup" aria-label="Bucketlist status">
+            {STATUSES.map((st) => (
+              <button
+                type="button"
+                role="radio"
+                aria-checked={target === st}
+                key={st}
+                class={cx("chip", target === st && "is-on")}
+                onClick={() => {
+                  sfx.tap();
+                  setTarget(st);
+                }}
+              >
+                {SHELF_STATUS_INFO.bucket[st].label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {err && <p class="form-err">{err}</p>}
+
+        <div class="bucket-add-foot">
+          <button type="button" class="link-btn" onClick={() => { sfx.tap(); onSwitchMedia(); }}>
+            Search movies, shows or books instead
+          </button>
+          <div class="row-end">
+            <button
+              type="button"
+              class="btn btn--ghost btn--sm"
+              disabled={!title.trim()}
+              onClick={() => submit(undefined, true)}
+            >
+              Add &amp; keep adding
+            </button>
+            <button type="submit" class="btn btn--primary btn--sm" disabled={!title.trim()}>
+              <Plus size={16} /> Add goal
+            </button>
+          </div>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function MediaAddDialog({ initialQuery, onSwitchBucket }: { initialQuery?: string; onSwitchBucket: () => void }) {
   const tag = useApp((s) => s.active);
   const view = useApp((s) => (s.active ? s.views[s.active] : undefined));
   const channel = useApp((s) => s.channel);
-  const shelf = shelfOfChannel(channel);
+  const shelf = shelfOfChannel(channel) === "read" ? "read" : "watch";
   const [q, setQ] = useState(initialQuery ?? "");
   const [results, setResults] = useState<Result[]>([]);
   const [failed, setFailed] = useState<string[]>([]);
@@ -284,7 +486,10 @@ export function AddDialog({ initialQuery }: { initialQuery?: string }) {
               ))}
             </div>
             <p class="add-tip">
-              Tip: add a type at the end, like <b>solo leveling manhwa</b> or <b>frieren anime</b>, to jump straight to it.
+              Tip: add a type at the end, like <b>solo leveling manhwa</b> or <b>frieren anime</b>, to jump straight to it.{" "}
+              <button type="button" class="link-btn" onClick={() => { sfx.tap(); onSwitchBucket(); }}>
+                Adding a bucket list goal?
+              </button>
             </p>
           </div>
         )}
