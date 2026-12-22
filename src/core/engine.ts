@@ -277,6 +277,9 @@ function bucketOf(key: string, n: number) {
 }
 
 async function flush(rt: Rt): Promise<void> {
+  // An explicit flush supersedes the pending debounce for this same snapshot.
+  clearTimeout(rt.flushTimer);
+  rt.flushTimer = undefined;
   if (rt.flushing) {
     rt.flushAgain = true;
     return rt.flushing;
@@ -1055,12 +1058,19 @@ export function importBackup(tag: string, preview: ImportPlan) {
   return { titles: items.length, sites: sites.length };
 }
 
+// Dragging to the end can put the last position ahead of the clock.
+function appendPosition(tag: string, st: Status, now: number) {
+  const tail = st === "next" ? getRoom(tag)?.byStatus.next.at(-1) : undefined;
+  return tail ? Math.max(now, tail.status.q + 1) : now;
+}
+
 export function addResults(tag: string, results: Result[], st: Status): number {
   const rt = rooms.get(tag);
   if (!rt || !me) return 0;
   const now = Date.now();
   const entries: [string, unknown][] = [];
   const accepted = freshResults(getRoom(tag)!, results);
+  const q = appendPosition(tag, st, now);
   accepted.forEach((r, i) => {
     const base: ItemBase = { title: r.title, kind: r.kind, by: me!.pub, at: now + i };
     if (r.kind === "book" && r.fmt) base.fmt = r.fmt;
@@ -1069,7 +1079,7 @@ export function addResults(tag: string, results: Result[], st: Status): number {
     if (r.url) base.url = r.url;
     if (r.sub) base.sub = r.sub;
     base.src = r.src;
-    entries.push(["i:" + r.id, base], ["s:" + r.id, { st, at: now + i, q: now + i }]);
+    entries.push(["i:" + r.id, base], ["s:" + r.id, { st, at: now + i, q: q + i }]);
     if (rt.data.mine["d:" + r.id] || Object.values(rt.data.parts).some((p) => p.regs["d:" + r.id])) entries.push(["d:" + r.id, false]);
   });
   if (entries.length) write(tag, entries);
@@ -1092,7 +1102,7 @@ export function addCustom(tag: string, title: string, kind: ItemBase["kind"], ur
   if (url) base.url = url;
   write(tag, [
     ["i:" + id, base],
-    ["s:" + id, { st, at: now, q: now }],
+    ["s:" + id, { st, at: now, q: appendPosition(tag, st, now) }],
   ]);
   return id;
 }
@@ -1113,7 +1123,7 @@ export function addBucketItem(
   if (input.url) base.url = input.url;
   write(tag, [
     ["i:" + id, base],
-    ["s:" + id, { st, at: now, q: now }],
+    ["s:" + id, { st, at: now, q: appendPosition(tag, st, now) }],
   ]);
   return id;
 }
@@ -1144,7 +1154,7 @@ export function editItem(tag: string, item: Item, patch: Partial<Pick<ItemBase, 
 
 export function setStatus(tag: string, id: string, st: Status) {
   const now = Date.now();
-  write(tag, [["s:" + id, { st, at: now, q: now }]]);
+  write(tag, [["s:" + id, { st, at: now, q: appendPosition(tag, st, now) }]]);
 }
 
 export function moveToTop(tag: string, id: string) {

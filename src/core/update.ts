@@ -57,6 +57,7 @@ async function check() {
           return reloadNow(true);
         }
       } catch { /* Show the update button when storage is unavailable. */ }
+      return;
     }
     if (document.visibilityState === "hidden") return reloadNow(true);
   } catch {

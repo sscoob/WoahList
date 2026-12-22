@@ -65,21 +65,28 @@ export function useLives(tag: string | null): LiveEntry[] {
   const presence = useApp((s) => (tag ? s.presence[tag] : undefined));
   const view = useApp((s) => (tag ? s.views[tag] : undefined));
   const me = useApp((s) => s.me?.pub);
-  const viewing = useApp((s) => s.viewing);
-  useApp((s) => s.tick);
-  if (!presence || !view) return [];
-  const now = Date.now();
-  const out: LiveEntry[] = [];
-  for (const [pub, p] of Object.entries(presence)) {
-    if (!p.live || pub === me || !isOnline(p, now)) continue;
-    const m = view.memberMap.get(pub);
-    const viewers = Object.entries(presence)
-      .filter(([vp, x]) => vp !== pub && x.v === p.live!.sid && isOnline(x, now))
-      .map(([vp]) => vp);
-    if (me && viewing?.sid === p.live.sid && viewing.phase !== "ended" && viewing.phase !== "failed") viewers.push(me);
-    out.push({ pub, name: m?.name ?? "Someone", color: m?.color ?? 0, sid: p.live.sid, res: p.live.res, fps: p.live.fps, since: p.live.since, viewers });
-  }
-  return out.sort((a, b) => a.since - b.since);
+  const watching = useApp((s) => s.viewing && s.viewing.phase !== "ended" && s.viewing.phase !== "failed" && s.viewing.tag === tag ? s.viewing.sid : null);
+  const tick = useApp((s) => s.tick);
+  return useMemo(() => {
+    if (!presence || !view) return [];
+    const now = Math.max(tick, Date.now());
+    const viewersByStream = new Map<string, string[]>();
+    for (const [pub, p] of Object.entries(presence)) {
+      if (!p.v || !isOnline(p, now)) continue;
+      const viewers = viewersByStream.get(p.v) ?? [];
+      viewers.push(pub);
+      viewersByStream.set(p.v, viewers);
+    }
+    const out: LiveEntry[] = [];
+    for (const [pub, p] of Object.entries(presence)) {
+      if (!p.live || pub === me || !isOnline(p, now)) continue;
+      const m = view.memberMap.get(pub);
+      const viewers = (viewersByStream.get(p.live.sid) ?? []).filter((v) => v !== pub && v !== me);
+      if (me && watching === p.live.sid) viewers.push(me);
+      out.push({ pub, name: m?.name ?? "Someone", color: m?.color ?? 0, sid: p.live.sid, res: p.live.res, fps: p.live.fps, since: p.live.since, viewers });
+    }
+    return out.sort((a, b) => a.since - b.since);
+  }, [presence, view, me, watching, tick]);
 }
 
 function elapsed(since: number, now: number) {
@@ -104,14 +111,19 @@ function useStats(get: () => Promise<Stats | null>, on: boolean) {
   useEffect(() => {
     if (!on) return setStats(null);
     let alive = true;
-    const tickStats = () => void get().then((s) => alive && setStats(s));
-    tickStats();
-    const t = setInterval(tickStats, 1000);
+    let timer: ReturnType<typeof setTimeout>;
+    const tickStats = async () => {
+      const sample = await get().catch(() => null);
+      if (!alive) return;
+      setStats(sample);
+      timer = setTimeout(tickStats, 1000);
+    };
+    void tickStats();
     return () => {
       alive = false;
-      clearInterval(t);
+      clearTimeout(timer);
     };
-  }, [on]);
+  }, [get, on]);
   return stats;
 }
 
@@ -137,12 +149,18 @@ function StreamVideo(props: { src: MediaStream | null; rev?: number; muted?: boo
     if (props.videoRef) props.videoRef.current = el;
     if (el.srcObject !== props.src) el.srcObject = props.src;
     if (!props.src) return;
+    let current = true;
     el.play().catch(() => {
-      if (el.muted) return;
+      if (!current || el.muted) return;
       el.muted = true;
       props.onBlocked?.();
       el.play().catch(() => {});
     });
+    return () => {
+      current = false;
+      if (props.videoRef?.current === el) props.videoRef.current = null;
+      el.srcObject = null;
+    };
   }, [props.src, props.rev]);
   useEffect(() => {
     const el = ref.current;
@@ -208,17 +226,21 @@ function ChatToggle({ open, unread, onClick, variant = "player" }: { open: boole
 function StreamChat({ msgs, canSend, onClose }: { msgs: StreamMsg[]; canSend: boolean; onClose: () => void }) {
   const [text, setText] = useState("");
   const listRef = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
 
   useEffect(() => {
     const el = listRef.current;
-    if (!el) return;
+    if (!el || !follow.current) return;
     el.scrollTop = el.scrollHeight;
   }, [msgs]);
 
   const submit = (e: Event) => {
     e.preventDefault();
     if (!canSend) return;
-    if (sendStreamChat(text)) setText("");
+    if (sendStreamChat(text)) {
+      follow.current = true;
+      setText("");
+    }
   };
 
   return (
@@ -232,7 +254,10 @@ function StreamChat({ msgs, canSend, onClose }: { msgs: StreamMsg[]; canSend: bo
           <X size={17} />
         </button>
       </div>
-      <div class="stream-chat-list" ref={listRef} role="log" aria-label="Chat messages">
+      <div class="stream-chat-list" ref={listRef} role="log" aria-label="Chat messages" tabIndex={0}
+        onScroll={({ currentTarget: el }) => {
+          follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 32;
+        }}>
         {msgs.length === 0 ? (
           <div class="stream-chat-empty">
             <p>No messages yet.</p>
@@ -680,7 +705,7 @@ function Player({ chatOpen, unread, onToggleChat }: { chatOpen: boolean; unread:
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (app.get().modal || e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(target?.tagName ?? "") || target?.isContentEditable) return;
+      if (e.repeat || e.isComposing || app.get().modal || e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(target?.tagName ?? "") || target?.isContentEditable) return;
       const k = e.key.toLowerCase();
       if (k === "f") toggleFull();
       else if (k === "m") {

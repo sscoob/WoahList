@@ -6,7 +6,7 @@ import { BUCKET_CATS, BUCKET_CAT_LABEL, CAT_LABEL, STATUSES, SHELF_LABEL, SHELF_
 import { safeUrl } from "../core/crdt";
 import { TABS, detailLine, idFor, isLink, norm, sameWork, search, splitTypeWord, tabOf, type Result } from "../core/search";
 import { sfx } from "../core/sfx";
-import { BucketIcon, DlgHead, KindIcon, Poster, cx, tip } from "./common";
+import { BucketIcon, DlgHead, KindIcon, Poster, cx, navigateChoices, tip } from "./common";
 
 const EXAMPLES = ["Inception", "Frieren", "Solo Leveling", "Severance", "Omniscient Reader", "Project Hail Mary"];
 const READ_EXAMPLES = ["Solo Leveling manhwa", "Frieren manga", "Omniscient Reader", "Project Hail Mary novel"];
@@ -176,11 +176,12 @@ function BucketAddDialog({ initialQuery, onSwitchMedia }: { initialQuery?: strin
 
         <div class="field">
           <span>Put in</span>
-          <div class="chips" role="radiogroup" aria-label="Bucketlist status">
+          <div class="chips" role="radiogroup" aria-label="Bucketlist status" onKeyDown={navigateChoices}>
             {STATUSES.map((st) => (
               <button
                 type="button"
                 role="radio"
+                tabIndex={target === st ? 0 : -1}
                 aria-checked={target === st}
                 key={st}
                 class={cx("chip", target === st && "is-on")}
@@ -338,7 +339,7 @@ function MediaAddDialog({ initialQuery, onSwitchBucket }: { initialQuery?: strin
   const inListIds = useMemo(() => {
     const ids = new Set<string>();
     if (!view) return ids;
-    const items = [...view.byId.values()];
+    const items = view.items;
     for (const r of custom ? [...results, custom] : results) if (view.byId.has(r.id) || items.some((i) => sameWork(i, r))) ids.add(r.id);
     return ids;
   }, [results, custom, view]);
@@ -395,6 +396,7 @@ function MediaAddDialog({ initialQuery, onSwitchBucket }: { initialQuery?: strin
   };
 
   const onKey = (e: KeyboardEvent) => {
+    if (e.isComposing) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       touched.current = true;
@@ -411,7 +413,7 @@ function MediaAddDialog({ initialQuery, onSwitchBucket }: { initialQuery?: strin
 
   // Ctrl/Cmd+Enter adds from anywhere in the dialog (even after clicking a result).
   const onDialogKey = (e: KeyboardEvent) => {
-    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+    if (!e.isComposing && e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       submit();
     }
@@ -461,7 +463,7 @@ function MediaAddDialog({ initialQuery, onSwitchBucket }: { initialQuery?: strin
       </div>
 
       {results.length > 0 && (
-        <div class="add-tabs" role="tablist" aria-label="Filter results by type">
+        <div class="add-tabs" role="tablist" aria-label="Filter results by type" onKeyDown={navigateChoices}>
           <button role="tab" aria-selected={tab === "all"} class={cx("chip", tab === "all" && "is-on")} onClick={() => pickTab("all")}>
             All <span class="add-count">{results.length}</span>
           </button>
@@ -521,6 +523,7 @@ function MediaAddDialog({ initialQuery, onSwitchBucket }: { initialQuery?: strin
           return (
             <button
               key={r.src}
+              aria-pressed={on}
               class={cx("res", on && "is-on", isIn && "is-in", i === cursor && "is-cursor", isCustom && "res--custom")}
               style={{ "--i": Math.min(i, 12) }}
               onClick={() => toggle(r)}

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ArrowUp, ArrowUpDown, BookOpen, Check, ChevronDown, CircleCheck, CircleDashed, CirclePlay, Compass, Dices, ExternalLink, ListOrdered, MapPin, Plus, Sparkles } from "lucide-preact";
 import { app, channelFor, openModal, toast, useApp } from "../core/store";
-import { getRoom, reorderNext, setProgress, setStatus, toggleVote } from "../core/engine";
+import { getRoom, moveInNext, reorderNext, setProgress, setStatus, toggleVote } from "../core/engine";
 import { BUCKET_CATS, BUCKET_CAT_LABEL, CATS, CAT_LABEL, SHELF_STATUS_INFO, STATUSES, shelfOf, type BucketCat, type Shelf, bumpProgress, catOf, colorOf, type Cat, type Status } from "../core/model";
 import { shelfItems, type Item, type RoomView } from "../core/crdt";
 import { sfx } from "../core/sfx";
@@ -60,7 +60,9 @@ export function moveItem(tag: string, item: Item, st: Status, from?: Element | n
   } else sfx.pop();
 }
 
-export function Board({ tag, view, shelf, status, filter }: { tag: string; view: RoomView; shelf: Shelf; status: Status; filter: string }) {
+export function Board({ tag, view, shelf, status, filter, clearFilter }: { tag: string; view: RoomView; shelf: Shelf; status: Status; filter: string; clearFilter: () => void }) {
+  const me = useApp((s) => s.me?.pub ?? "");
+  const Entry = shelf === "bucket" ? BucketCard : Card;
   const isBucket = shelf === "bucket";
   const items = shelfItems(view, shelf)[status];
   const info = SHELF_STATUS_INFO[shelf][status];
@@ -138,7 +140,11 @@ export function Board({ tag, view, shelf, status, filter }: { tag: string; view:
     return copy;
   }, [items, isBucket, kind, bcat, mood, f, sort]);
 
-  useFlip(gridRef, shown.map((i) => i.id).join(","));
+  const order = useMemo(() => shown.map((i) => i.id).join(","), [shown]);
+  useFlip(gridRef, order);
+  // A random pick should never open an item that has since been filtered out.
+  const currentOrder = useRef(order);
+  currentOrder.current = order;
 
   const pickRandom = () => {
     if (picking || shown.length < 2) return;
@@ -165,7 +171,7 @@ export function Board({ tag, view, shelf, status, filter }: { tag: string; view:
       setPicking(false);
       setSpotId(null);
       const state = app.get();
-      if (state.modal || state.active !== tag || state.channel !== channelFor(shelf, status)) return;
+      if (currentOrder.current !== order || state.modal || state.active !== tag || state.channel !== channelFor(shelf, status)) return;
       const current = getRoom(tag)?.byId.get(winner.id);
       if (!current || shelfOf(current) !== shelf || current.status.st !== status) return;
       sfx.success();
@@ -199,7 +205,8 @@ export function Board({ tag, view, shelf, status, filter }: { tag: string; view:
     );
   }
 
-  const canDrag = status === "next" && !f && !mood && kind === "all" && bcat === "all" && sort === "default";
+  const filtered = !!f || !!mood || kind !== "all" || bcat !== "all";
+  const canDrag = status === "next" && !filtered && sort === "default";
   const canPick = (status === "next" || status === "backlog") && shown.length >= 2;
   const showTools = items.length >= 2;
 
@@ -220,6 +227,7 @@ export function Board({ tag, view, shelf, status, filter }: { tag: string; view:
           {!isBucket && kinds.length >= 2 && (
             <div class="chips board-kinds" role="group" aria-label="Filter by type">
               <button
+                aria-pressed={kind === "all"}
                 class={cx("chip", kind === "all" && "is-on")}
                 onClick={() => {
                   sfx.tap();
@@ -232,6 +240,7 @@ export function Board({ tag, view, shelf, status, filter }: { tag: string; view:
                 <button
                   key={k}
                   class={cx("chip", kind === k && "is-on")}
+                  aria-pressed={kind === k}
                   onClick={() => {
                     sfx.tap();
                     setKind(kind === k ? "all" : k);
@@ -247,6 +256,7 @@ export function Board({ tag, view, shelf, status, filter }: { tag: string; view:
             <div class="chips board-kinds" role="group" aria-label="Filter by category">
               <button
                 class={cx("chip", bcat === "all" && "is-on")}
+                aria-pressed={bcat === "all"}
                 onClick={() => {
                   sfx.tap();
                   setBcat("all");
@@ -258,6 +268,7 @@ export function Board({ tag, view, shelf, status, filter }: { tag: string; view:
                 <button
                   key={c}
                   class={cx("chip", bcat === c && "is-on")}
+                  aria-pressed={bcat === c}
                   onClick={() => {
                     sfx.tap();
                     setBcat(bcat === c ? "all" : c);
@@ -306,55 +317,38 @@ export function Board({ tag, view, shelf, status, filter }: { tag: string; view:
           ))}
         </div>
       )}
-      {!shown.length ? (
-        <Empty
-          title="No matches"
-          text={f ? `Nothing here matches “${filter}”.` : isBucket ? "Try another category or tag." : "Try another type or tag."}
-        >
-          {(kind !== "all" || bcat !== "all" || mood) && (
-            <button class="btn btn--ghost btn--sm" onClick={() => { setKind("all"); setBcat("all"); setMood(""); }}>
-              {isBucket ? "Clear filters" : "Clear type and tag"}
-            </button>
-          )}
-        </Empty>
-      ) : isBucket ? (
-        <div
-          class="bucket-list"
-          ref={gridRef}
-          key={status}
-          onDragOver={(e) => canDrag && e.preventDefault()}
-          onDrop={(e) => {
-            if (!canDrag) return;
-            e.preventDefault();
-            commitDrop();
-          }}
-        >
-          {shown.map((item, i) => (
-            <BucketCard
-              key={item.id}
-              tag={tag}
-              item={item}
-              index={i}
-              view={view}
-              rank={canDrag ? i + 1 : undefined}
-              draggable={canDrag}
-              dragging={dragId === item.id}
-              spotlight={spotId === item.id}
-              dropBefore={canDrag && dragId !== null && dropAt === item.id && dragId !== item.id}
-              dropAfter={canDrag && dragId !== null && dropAt === null && i === shown.length - 1 && dragId !== item.id}
-              onDragStart={() => setDragId(item.id)}
-              onDragOver={(before) => setDropAt(before ? item.id : shown[i + 1]?.id ?? null)}
-              onDrop={commitDrop}
-              onDragEnd={() => {
-                setDragId(null);
-                setDropAt(undefined);
-              }}
-            />
-          ))}
+      {(filtered || sort !== "default") && (
+        <div class="board-summary">
+          <span role="status">{filtered ? `${shown.length} of ${items.length} shown` : `${items.length} shown`}</span>
+          <button class="link-btn" onClick={() => {
+            sfx.tap();
+            setKind("all");
+            setBcat("all");
+            setMood("");
+            setSort("default");
+            clearFilter();
+          }}>Reset all</button>
         </div>
+      )}
+      {!shown.length ? (
+        <Empty title="No matches" text={f ? `Nothing here matches “${filter}”.` : isBucket ? "Try another category or tag." : "Try another type or tag."} />
       ) : (
         <div
-          class="grid"
+          class={isBucket ? "bucket-list" : "grid"}
+          onKeyDown={(e) => {
+            if (!canDrag || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+            if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+            const card = (e.target as HTMLElement).closest<HTMLElement>("[data-flip]");
+            const id = card?.dataset.flip;
+            if (!card || !id) return;
+            e.preventDefault();
+            moveInNext(tag, id, e.key === "ArrowUp" ? -1 : 1);
+            requestAnimationFrame(() => {
+              if (!card.isConnected) return;
+              (e.target as HTMLElement).focus({ preventScroll: true });
+              card.scrollIntoView({ block: "nearest" });
+            });
+          }}
           ref={gridRef}
           key={status}
           onDragOver={(e) => canDrag && e.preventDefault()}
@@ -365,7 +359,8 @@ export function Board({ tag, view, shelf, status, filter }: { tag: string; view:
           }}
         >
           {shown.map((item, i) => (
-            <Card
+            <Entry
+              me={me}
               key={item.id}
               tag={tag}
               item={item}
@@ -394,7 +389,7 @@ export function Board({ tag, view, shelf, status, filter }: { tag: string; view:
 
 function BucketMeter({ stats }: { stats: { total: number; done: number; pct: number } }) {
   return (
-    <div class="bucket-meter" aria-label={`Bucketlist progress: ${stats.done} of ${stats.total} checked off`}>
+    <div class="bucket-meter" role="progressbar" aria-valuenow={stats.pct} aria-label={`Bucketlist progress: ${stats.done} of ${stats.total} checked off`}>
       <div class="bucket-meter-top">
         <span class="bucket-meter-lbl">
           <Sparkles size={14} />
@@ -409,7 +404,8 @@ function BucketMeter({ stats }: { stats: { total: number; done: number; pct: num
   );
 }
 
-function BucketCard(props: {
+interface CardProps {
+  me: string;
   tag: string;
   item: Item;
   index: number;
@@ -424,9 +420,10 @@ function BucketCard(props: {
   onDragOver: (before: boolean) => void;
   onDrop: () => void;
   onDragEnd: () => void;
-}) {
-  const { item, tag, view } = props;
-  const me = useApp((s) => s.me?.pub ?? "");
+}
+
+function BucketCard(props: CardProps) {
+  const { item, tag, view, me } = props;
   const isDone = item.status.st === "done";
   const count = Object.keys(item.ratings).length;
   const ref = useRef<HTMLDivElement>(null);
@@ -568,24 +565,8 @@ function BucketCard(props: {
   );
 }
 
-function Card(props: {
-  tag: string;
-  item: Item;
-  index: number;
-  view: RoomView;
-  rank?: number;
-  draggable: boolean;
-  dragging: boolean;
-  spotlight: boolean;
-  dropBefore: boolean;
-  dropAfter: boolean;
-  onDragStart: () => void;
-  onDragOver: (before: boolean) => void;
-  onDrop: () => void;
-  onDragEnd: () => void;
-}) {
-  const { item, tag, view } = props;
-  const me = useApp((s) => s.me?.pub ?? "");
+function Card(props: CardProps) {
+  const { item, tag, view, me } = props;
   const mine = item.ratings[me];
   const raters = Object.keys(item.ratings);
   const count = raters.length;

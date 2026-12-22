@@ -7,7 +7,7 @@ import { SHELF_STATUS_INFO, colorOf, ratingLabel } from "../core/model";
 import type { Act, RoomView, MemberView } from "../core/crdt";
 import { prettyHost } from "../core/search";
 import { sfx } from "../core/sfx";
-import { Avatar, Empty, RatingChip, cx, timeAgo, tip, useActiveRect, useFlip } from "./common";
+import { Avatar, Empty, RatingChip, cx, navigateChoices, timeAgo, tip, useActiveRect, useFlip } from "./common";
 import { favicon } from "./ItemSheet";
 import { LivePill } from "./Stream";
 import { StatsPanel } from "./StatsPanel";
@@ -27,7 +27,8 @@ const PRESETS = [
 export function Sites({ tag, view }: { tag: string; view: RoomView }) {
   const gridRef = useRef<HTMLDivElement>(null);
   useFlip(gridRef, view.sites.map((s) => s.id).join(","));
-  const missing = PRESETS.filter((p) => !view.sites.some((s) => prettyHost(s.url) === prettyHost(p.url)));
+  const hosts = new Set(view.sites.map((s) => prettyHost(s.url)));
+  const missing = PRESETS.filter((p) => !hosts.has(prettyHost(p.url)));
   return (
     <div class="sites-wrap">
       {view.sites.length === 0 && (
@@ -144,6 +145,7 @@ function title(a: Act, view: RoomView) {
 
 export function ActivityFeed({ tag, view }: { tag: string; view: RoomView }) {
   const now = useApp((s) => s.tick);
+  const timestamp = Math.max(now, Date.now());
   if (!view.activity.length) return <Empty title="Quiet in here" text="When people add, finish or rate things, it shows up here." face="sleepy" />;
   let last = "";
   return (
@@ -166,7 +168,7 @@ export function ActivityFeed({ tag, view }: { tag: string; view: RoomView }) {
               <div class="act-body">
                 <div class="act-line">
                   <b style={{ "--mc": colorOf(m?.color) }}>{m?.name ?? "Someone"}</b> {actText(a, view)}
-                  <span class="act-time">{timeAgo(a.t, Math.max(now, Date.now()))}</span>
+                  <span class="act-time">{timeAgo(a.t, timestamp)}</span>
                   {canRestore && (
                     <button
                       class="link-btn act-restore"
@@ -268,11 +270,12 @@ export function People({ tag, view, compact = false }: { tag: string; view: Room
   return (
     <div class={cx("people", compact && "people--compact")}>
       {!compact && (
-        <div class="seg people-seg" ref={segRef} role="tablist" aria-label="People view">
+        <div class="seg people-seg" ref={segRef} role="tablist" aria-label="People view" onKeyDown={navigateChoices}>
           {seg && <span class="seg-glider" style={{ transform: `translateX(${seg.left}px)`, width: `${seg.width}px` }} />}
           <button
             role="tab"
             aria-selected={tab === "members"}
+            tabIndex={tab === "members" ? 0 : -1}
             class={cx("seg-btn", tab === "members" && "is-active")}
             onClick={() => {
               if (tab !== "members") {
@@ -286,6 +289,7 @@ export function People({ tag, view, compact = false }: { tag: string; view: Room
           <button
             role="tab"
             aria-selected={tab === "stats"}
+            tabIndex={tab === "stats" ? 0 : -1}
             class={cx("seg-btn", tab === "stats" && "is-active")}
             onClick={() => {
               if (tab !== "stats") {

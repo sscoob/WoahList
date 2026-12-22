@@ -6,7 +6,7 @@ import { BUCKET_CATS, BUCKET_CAT_LABEL, CATS, CAT_LABEL, MAX_TAGS, STATUSES, SHE
 import { safeUrl, shelfItems } from "../core/crdt";
 import { prettyHost, siteSearchUrl } from "../core/search";
 import { sfx } from "../core/sfx";
-import { Avatar, BucketIcon, copyText, Poster, RatingChip, KindIcon, cx, timeAgo, tip, useActiveRect } from "./common";
+import { Avatar, BucketIcon, copyText, Poster, RatingChip, KindIcon, cx, navigateChoices, timeAgo, tip, useActiveRect } from "./common";
 import { RatingSlider } from "./RatingSlider";
 import { moveItem, VoteButton } from "./Board";
 
@@ -263,12 +263,13 @@ export function ItemSheet({ id }: { id: string }) {
       </div>
 
       <div class="sheet-body">
-        <div class="seg" ref={segRef} role="radiogroup" aria-label="Status">
+        <div class="seg" ref={segRef} role="radiogroup" aria-label="Status" onKeyDown={navigateChoices}>
           {seg && <span class="seg-glider" style={{ transform: `translateX(${seg.left}px)`, width: `${seg.width}px` }} />}
           {STATUSES.map((st: Status) => (
             <button
               key={st}
               role="radio"
+              tabIndex={item.status.st === st ? 0 : -1}
               aria-checked={item.status.st === st}
               class={cx("seg-btn", item.status.st === st && "is-active", st === "done" && "seg-btn--done")}
               onClick={(e) => moveItem(tag, item, st, e.currentTarget)}

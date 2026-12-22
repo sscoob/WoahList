@@ -23,6 +23,17 @@ const item = (title: string, kind: Kind = "movie", at = 1000, fmt?: Fmt) => ({ t
 const status = (st: Status, at = 1000) => ({ st, at, q: at });
 
 describe("computeRoomStats", () => {
+  it("separates goals from other custom items without changing their saved kind", () => {
+    const view = buildRoom([[A, {
+      "i:goal1": { v: { ...item("Learn to swim", "other"), bucket: true }, t: 1 },
+      "i:film1": { v: item("Swim", "other"), t: 2 },
+    }]]);
+    expect(computeRoomStats(view).categoryCounts).toEqual([
+      expect.objectContaining({ cat: "other", count: 1 }),
+      { cat: "bucket", label: "Bucketlist", count: 1 },
+    ]);
+  });
+
   it("handles an empty room", () => {
     const view = buildRoom([]);
     const s = computeRoomStats(view);

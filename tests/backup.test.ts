@@ -88,6 +88,13 @@ describe("backup import", () => {
     expect(planImport(raw, view)).toEqual({ total: 2, items: [], sites: [] });
   });
 
+  it("keeps remakes in a backup while merging near-identical release years", () => {
+    const plan = planImport(backup([1984, 2021, 2022].map((year) => ({
+      id: "dune" + year, title: "Dune", kind: "movie", year,
+    }))), empty);
+    expect(plan.items.map((i) => i.year)).toEqual([1984, 2021]);
+  });
+
   it("skips exact ids, matching titles and duplicates within the file, keeping adaptations", () => {
     const plan = planImport(backup([
       { ...title, title: "Changed", kind: "game" },

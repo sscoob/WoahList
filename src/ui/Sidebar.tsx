@@ -22,9 +22,9 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-preact";
-import { channelFor, shelfOfChannel, statusOfChannel, isOnline, openModal, useApp, type Channel } from "../core/store";
+import { channelFor, isBoardChannel, shelfOfChannel, statusOfChannel, isOnline, openModal, useApp, type Channel } from "../core/store";
 import { go, setWatching, unreadCount, updateSettings } from "../core/engine";
-import { colorOf, SHELVES, SHELF_LABEL, SHELF_STATUS_INFO, STATUSES } from "../core/model";
+import { SHELVES, SHELF_LABEL, SHELF_STATUS_INFO, STATUSES } from "../core/model";
 import { shelfItems } from "../core/crdt";
 import { sfx } from "../core/sfx";
 import { Avatar, cx, tip, useActiveRect } from "./common";
@@ -71,10 +71,25 @@ export function Sidebar() {
   const listRef = useRef<HTMLDivElement>(null);
   const lives = useLives(tag);
   const myLive = useApp((s) => !!s.stream && s.stream.tag === s.active);
-  const bar = useActiveRect(listRef, ".channel-row.is-active", [channel, tag, view ? 1 : 0, lives.length, myLive]);
+  const [folded, setFolded] = useState(new Set<string>());
+  const current = isBoardChannel(channel) ? shelfOfChannel(channel) : null;
+  const bar = useActiveRect(listRef, ".channel-row.is-active", [channel, tag, folded, view ? 1 : 0, lives.length, myLive]);
   useEffect(() => {
-    listRef.current?.querySelector(".channel-row.is-active")?.scrollIntoView({ block: "nearest" });
+    if (current) setFolded((prev) => {
+      if (!prev.has(current)) return prev;
+      const next = new Set(prev);
+      next.delete(current);
+      return next;
+    });
   }, [channel, tag]);
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const active = list.querySelector<HTMLElement>(".channel-row.is-active");
+    const heading = active?.closest('[role="group"]')?.querySelector<HTMLElement>(".side-cat");
+    if (heading && heading.offsetTop < list.scrollTop) list.scrollTop = heading.offsetTop;
+    active?.scrollIntoView({ block: "nearest" });
+  }, [channel, tag, folded]);
 
   if (!tag) return <aside class="sidebar sidebar--empty" />;
 
@@ -108,65 +123,75 @@ export function Sidebar() {
 
   return (
     <aside class="sidebar">
-      <div class="side-head" style={{ "--lc": colorOf(meta?.color) }}>
+      <div class="side-head">
         <button class={cx("side-title", menu && "is-open")} onClick={() => setMenu(!menu)} aria-expanded={menu}>
           <span class="side-name">{meta?.name ?? "Joining…"}</span>
           <ChevronDown size={18} class="side-chev" />
         </button>
         <div class="side-sub">
-          {members.length} {members.length === 1 ? "person" : "people"} · {titles} {titles === 1 ? "title" : "titles"}
+          {members.length} {members.length === 1 ? "person" : "people"} · {titles} {titles === 1 ? "item" : "items"}
         </div>
         {menu && <ListMenu onClose={() => setMenu(false)} />}
       </div>
 
       <div class="side-scroll" ref={listRef}>
-        {bar && <span class="chan-bar" style={{ transform: `translateY(${bar.top}px)`, height: `${bar.height}px` }} />}
+        {bar && <span class="chan-bar" style={{ transform: `translate(${bar.left}px, ${bar.top}px)`, width: `${bar.width}px`, height: `${bar.height}px` }} />}
         {SHELVES.map((shelf) => {
           const groups = view && shelfItems(view, shelf);
-          const bucketTotal = shelf === "bucket" && groups ? STATUSES.reduce((n, st) => n + groups[st].length, 0) : 0;
-          const bucketDone = shelf === "bucket" && groups ? groups.done.length : 0;
+          const total = groups ? STATUSES.reduce((n, st) => n + groups[st].length, 0) : 0;
+          const open = !folded.has(shelf);
           return (
             <div key={shelf} role="group" aria-label={SHELF_LABEL[shelf]}>
-              <div class="side-cat side-cat--row">
+              <button class={cx("side-cat side-cat--row", current === shelf && "is-current")}
+                aria-expanded={open} onClick={() => {
+                  sfx.tap();
+                  const next = new Set(folded);
+                  if (open) next.add(shelf);
+                  else next.delete(shelf);
+                  setFolded(next);
+                }}>
+                <ChevronDown size={14} />
                 <span>{SHELF_LABEL[shelf]}</span>
-                {bucketTotal > 0 && <span class="side-cat-prog">{bucketDone}/{bucketTotal}</span>}
-              </div>
-              {STATUSES.map((st) => row(channelFor(shelf, st), groups?.[st].length))}
+                {total > 0 && <span class="side-cat-prog">{shelf === "bucket" ? `${groups?.done.length}/${total}` : total}</span>}
+              </button>
+              {open && STATUSES.map((st) => row(channelFor(shelf, st), groups?.[st].length))}
             </div>
           );
         })}
         <div class="side-cat">Together</div>
-        {row("live")}
-        {(myLive || lives.length > 0) && (
-          <div class="chan-lives">
-            {myLive && me && (
-              <button class="chan-live" onClick={() => go(tag, "live")}>
-                <Avatar name={me.name} color={me.color} size={22} />
-                <span>{me.name}</span>
-                <LivePill small />
-              </button>
-            )}
-            {lives.map((l) => (
-              <button
-                key={l.sid}
-                class="chan-live"
-                onClick={() => {
-                  sfx.tap();
-                  go(tag, "live");
-                  watch(tag, l.pub);
-                }}
-                {...tip(`Watch ${l.name}`, "right")}
-              >
-                <Avatar name={l.name} color={l.color} size={22} />
-                <span>{l.name}</span>
-                <LivePill small />
-              </button>
-            ))}
-          </div>
-        )}
-        {row("sites", view?.sites.length)}
-        {row("activity", undefined, unreadActivity)}
-        {row("people", onlineCount)}
+        <div class="together-rows">
+          {row("live")}
+          {(myLive || lives.length > 0) && (
+            <div class="chan-lives">
+              {myLive && me && (
+                <button class="chan-live" onClick={() => go(tag, "live")}>
+                  <Avatar name={me.name} color={me.color} size={22} />
+                  <span>{me.name}</span>
+                  <LivePill small />
+                </button>
+              )}
+              {lives.map((l) => (
+                <button
+                  key={l.sid}
+                  class="chan-live"
+                  onClick={() => {
+                    sfx.tap();
+                    go(tag, "live");
+                    watch(tag, l.pub);
+                  }}
+                  {...tip(`Watch ${l.name}`, "right")}
+                >
+                  <Avatar name={l.name} color={l.color} size={22} />
+                  <span>{l.name}</span>
+                  <LivePill small />
+                </button>
+              ))}
+            </div>
+          )}
+          {row("sites", view?.sites.length)}
+          {row("activity", undefined, unreadActivity)}
+          {row("people", onlineCount)}
+        </div>
         <button class="side-invite" onClick={() => openModal({ type: "invite" })}>
           <UserPlus size={16} />
           Invite friends
@@ -186,7 +211,13 @@ function ListMenu({ onClose }: { onClose: () => void }) {
     const onDown = (e: PointerEvent) => {
       if (!ref.current?.contains(e.target as Node) && !(e.target as HTMLElement).closest?.(".side-title")) onClose();
     };
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        ref.current?.parentElement?.querySelector<HTMLElement>(".side-title")?.focus();
+        onClose();
+      }
+    };
     document.addEventListener("pointerdown", onDown);
     document.addEventListener("keydown", onKey);
     return () => {
@@ -196,6 +227,7 @@ function ListMenu({ onClose }: { onClose: () => void }) {
   }, []);
   const item = (label: string, Icon: typeof Pencil, run: () => void, danger = false) => (
     <button
+      role="menuitem"
       class={cx("menu-item", danger && "is-danger")}
       onClick={() => {
         onClose();

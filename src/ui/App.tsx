@@ -21,10 +21,11 @@ import { Avatar, Empty, TooltipHost, clearTip, cx, tip, useNow } from "./common"
 
 export function App() {
   const boot = useApp((s) => s.boot);
+  const active = useApp((s) => s.active);
   return (
     <Guard>
       {boot === "loading" ? <div class="splash"><Logo size={72} track={false} /></div> : boot === "onboard" ? <Onboarding /> : <Shell />}
-      <ModalHost />
+      <ModalHost key={active ?? "home"} />
       <Toasts />
       <TooltipHost />
     </Guard>
@@ -86,6 +87,7 @@ function Shell() {
       return !!h && (/^(INPUT|TEXTAREA|SELECT)$/.test(h.tagName) || h.isContentEditable);
     };
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing) return;
       const s = app.get();
       if (e.key === "Escape" && !s.modal && s.drawer) {
         e.preventDefault();
@@ -160,6 +162,7 @@ function Shell() {
 
   // Edge swipe to open/close the mobile drawer smoothly.
   const onTouchStart = (e: TouchEvent) => {
+    edgeSwipe.current = null;
     if (window.innerWidth > 860 || e.touches.length !== 1 || app.get().modal) return;
     const t = e.touches[0];
     if (!drawer && t.clientX < 28) edgeSwipe.current = { x: t.clientX, y: t.clientY, opening: true };
@@ -232,7 +235,8 @@ function Shell() {
   const P = primary.icon;
 
   return (
-    <div class={cx("app", drawer && "drawer-open", membersOpen && "members-open")} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
+    <div class={cx("app", drawer && "drawer-open", membersOpen && "members-open")} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}
+      onTouchCancel={() => { edgeSwipe.current = null; }}>
       <nav class="nav">
         <Rail />
         <Sidebar />
@@ -326,7 +330,7 @@ function Shell() {
         <Banners />
         <div class="content" key={tag + channel}>
           {isBoardChannel(channel) ? (
-            <Board key={tag + channel} tag={tag} view={view} shelf={shelf} status={status} filter={filter} />
+            <Board key={tag + channel} tag={tag} view={view} shelf={shelf} status={status} filter={filter} clearFilter={() => { setFilter(""); setFilterOpen(false); }} />
           ) : channel === "live" ? (
             <StreamStage tag={tag} view={view} />
           ) : channel === "sites" ? (
@@ -339,7 +343,7 @@ function Shell() {
         </div>
         <MiniPlayer />
         <button
-          class={cx("fab only-mobile", channel === "live" && !canStream() && "is-hidden")}
+          class={cx("fab only-mobile", channel === "live" && (watchingHere || streamingHere || !canStream()) && "is-hidden")}
           aria-label={primary.label}
           onClick={() => {
             sfx.open();

@@ -18,14 +18,17 @@ export interface ImportPlan {
 // Also called just before writing. A friend may have added titles since the preview.
 export function missingFrom(view: RoomView, plan: ImportPlan): ImportPlan {
   const ids = new Set(view.byId.keys());
-  const titles = new Map<string, Set<Cat | "bucket">>();
+  const titles = new Map<string, { cat: Cat | "bucket"; year?: number }[]>();
   function remember(item: ItemFields, existing = false) {
     const title = norm(item.title) || item.title.toLowerCase();
-    const cats = titles.get(title) ?? new Set<Cat | "bucket">();
+    const matches = titles.get(title) ?? [];
     const cat: Cat | "bucket" = item.bucket ? "bucket" : catOf(item);
-    if (!existing && [...cats].some((other) => (cat === "bucket" || other === "bucket" ? cat === other : catsMatch(cat, other)))) return false;
-    cats.add(cat);
-    titles.set(title, cats);
+    if (!existing && matches.some(({ cat: other, year }) => {
+      if (cat === "bucket" || other === "bucket") return cat === other;
+      return catsMatch(cat, other) && (!year || !item.year || Math.abs(year - item.year) <= 1);
+    })) return false;
+    matches.push({ cat, year: item.year });
+    titles.set(title, matches);
     return true;
   }
   for (const item of view.items) remember(item, true);

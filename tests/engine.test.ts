@@ -52,6 +52,31 @@ beforeEach(async () => {
 });
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
+it("appends new picks and moves after a drag even before the clock catches up", async () => {
+  const tag = (await engine.createRoom("Crew", "", 0))!;
+  const goal = (title: string) => engine.addBucketItem(tag, { title }, "next")!;
+  const first = goal("First");
+  goal("Second");
+  engine.reorderNext(tag, first, null);
+  goal("Third");
+  const more = engine.addBucketItem(tag, { title: "Fourth" }, "backlog")!;
+  engine.setStatus(tag, more, "next");
+  expect(engine.getRoom(tag)!.bucketByStatus.next.map(i => i.title)).toEqual(["Second", "First", "Third", "Fourth"]);
+  engine.addCustom(tag, "One", "book", undefined, "next");
+  engine.addResults(tag, ["Two", "Three"].map((title, i) => ({
+    id: "book" + i, title, kind: "book", score: 1, source: "test", src: "test:" + i,
+  })), "next");
+  expect(engine.getRoom(tag)!.readByStatus.next.map(i => i.title)).toEqual(["One", "Two", "Three"]);
+});
+
+it("keeps a custom title separate from a goal with the same name", async () => {
+  const tag = (await engine.createRoom("Crew", "", 0))!;
+  engine.addBucketItem(tag, { title: "Sunrise" }, "next");
+  const result = { id: "test1", title: "Sunrise", kind: "other" as const, score: 1, source: "test", src: "test:1" };
+  expect(engine.addResults(tag, [result], "next")).toBe(1);
+  expect(engine.addResults(tag, [result], "next")).toBe(0);
+});
+
 it("round trips Readlist hashes on launch and hash changes", async () => {
   const tag = (await engine.createRoom("Library", "", 0))!;
   engine.go(tag, "read-watching");
@@ -275,7 +300,8 @@ it("keeps new work dirty when an older publish is acknowledged", async () => {
   expect(roomData(tag).dirty).toBe(true);
   await flush();
   await vi.advanceTimersByTimeAsync(510);
-  await vi.waitFor(() => expect(roomData(tag).dirty).toBe(false));
+  // The explicit flush must supersede the scheduled retry, so it cannot defer the save again.
+  expect(roomData(tag).dirty).toBe(false);
   expect(Object.values<{ regs: Record<string, unknown> }>(roomData(tag).parts)[0].regs["i:" + id]).toBeDefined();
 });
 

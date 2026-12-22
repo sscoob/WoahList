@@ -7,7 +7,7 @@
   --bg-side: #0f0f11;
   --bg-user: #0b0b0d;
   --bg-modal: #0f0f11;
-  --bg-elev: #151518;
+  --bg-elev: #18181b;
   --bg-elev-2: #1c1c20;
   --bg-elev-hover: #24242a;
   --bg-input: #0a0a0c;
@@ -27,8 +27,8 @@
   --hover: rgba(255, 255, 255, 0.05);
   --hover-subtle: rgba(255, 255, 255, 0.025);
   --active: rgba(255, 255, 255, 0.09);
-  --line: rgba(255, 255, 255, 0.07);
-  --line-strong: rgba(255, 255, 255, 0.13);
+  --line: rgba(255, 255, 255, 0.10);
+  --line-strong: rgba(255, 255, 255, 0.21);
   --dot-grid: rgba(255, 255, 255, 0.06);
   --handle: rgba(255, 255, 255, 0.22);
   --kbd-bg: rgba(0, 0, 0, 0.18);
@@ -43,7 +43,8 @@
 
   --text: #f4f4f6;
   --muted: #a1a1aa;
-  --faint: #92929c;
+  --faint: #9b9ba5;
+  --focus: var(--accent-text);
 
   --accent: #ffc53d;
   --accent-hover: #ffd36b;
@@ -81,7 +82,7 @@
 
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   --ease-in: cubic-bezier(0.4, 0, 1, 1);
-  --spring: cubic-bezier(0.34, 1.5, 0.64, 1);
+  --spring: cubic-bezier(0.22, 1, 0.36, 1);
   --t-fast: 120ms;
   --t: 200ms;
   --t-slow: 360ms;
@@ -120,8 +121,8 @@
   --hover: rgba(17, 17, 19, 0.05);
   --hover-subtle: rgba(17, 17, 19, 0.03);
   --active: rgba(17, 17, 19, 0.09);
-  --line: rgba(17, 17, 19, 0.08);
-  --line-strong: rgba(17, 17, 19, 0.15);
+  --line: rgba(17, 17, 19, 0.11);
+  --line-strong: rgba(17, 17, 19, 0.22);
   --dot-grid: rgba(17, 17, 19, 0.07);
   --handle: rgba(17, 17, 19, 0.18);
   --kbd-bg: rgba(17, 17, 19, 0.08);
@@ -136,7 +137,7 @@
 
   --text: #111113;
   --muted: #52525b;
-  --faint: #62626b;
+  --faint: #585861;
 
   --accent: #ffc53d;
   --accent-hover: #ffcf5c;

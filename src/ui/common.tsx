@@ -169,6 +169,8 @@ let setTipGlobal: ((t: TipState | null) => void) | null = null;
 
 export function tip(text: string, side: TipState["side"] = "top") {
   const show = (e: Event) => {
+    if (matchMedia("(hover: none)").matches) return;
+    if (e.type === "focus" && !(e.currentTarget as HTMLElement).matches(":focus-visible")) return;
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     if (side === "right") setTipGlobal?.({ text, side, x: r.right + 12, y: r.top + r.height / 2 });
     else if (side === "bottom") setTipGlobal?.({ text, side, x: r.left + r.width / 2, y: r.bottom + 8 });
@@ -185,7 +187,6 @@ export function clearTip() {
 export function TooltipHost() {
   const [t, setT] = useState<TipState | null>(null);
   const tipRef = useRef<HTMLDivElement>(null);
-  const [shiftX, setShiftX] = useState(0);
 
   useEffect(() => {
     setTipGlobal = setT;
@@ -194,31 +195,32 @@ export function TooltipHost() {
     window.addEventListener("pointerdown", hide, true);
     window.addEventListener("keydown", hide, true);
     window.addEventListener("blur", hide);
+    window.addEventListener("resize", hide);
     return () => {
       setTipGlobal = null;
       window.removeEventListener("scroll", hide, true);
       window.removeEventListener("pointerdown", hide, true);
       window.removeEventListener("keydown", hide, true);
       window.removeEventListener("blur", hide);
+      window.removeEventListener("resize", hide);
     };
   }, []);
 
   useLayoutEffect(() => {
     const el = tipRef.current;
-    if (!t || !el) return setShiftX(0);
-    const r = el.getBoundingClientRect();
-    let dx = 0;
-    if (r.right > window.innerWidth - 8) dx = window.innerWidth - 8 - r.right;
-    else if (r.left < 8) dx = 8 - r.left;
-    setShiftX(dx);
+    if (!t || !el) return;
+    const w = el.offsetWidth, h = el.offsetHeight;
+    const left = t.side === "right" ? t.x : t.x - w / 2;
+    const top = t.side === "bottom" ? t.y : t.y - (t.side === "right" ? h / 2 : h);
+    el.style.left = `${Math.max(8, Math.min(left, innerWidth - w - 8))}px`;
+    el.style.top = `${Math.max(8, Math.min(top, innerHeight - h - 8))}px`;
   }, [t]);
 
-  if (!t || matchMedia("(hover: none)").matches) return null;
+  if (!t) return null;
   return (
     <div
       ref={tipRef}
-      class={`tooltip tooltip--${t.side}`}
-      style={{ left: `${t.x + shiftX}px`, top: `${t.y}px` }}
+      class="tooltip"
       key={t.text + t.x + t.y}
     >
       {t.text}
@@ -260,16 +262,23 @@ export function useFlip(ref: RefObject<HTMLElement | null>, dep?: string) {
     if (dep !== undefined && dep === lastDep.current) return;
     lastDep.current = dep;
     const el = ref.current;
-    if (!el) return;
+    if (!el || reduceMotion()) {
+      prev.current.clear();
+      return;
+    }
     const next = new Map<string, { x: number; y: number }>();
-    const animate = !reduceMotion();
-    const first = prev.current.size === 0;
-    for (const child of Array.from(el.children) as HTMLElement[]) {
+    const children = Array.from(el.children) as HTMLElement[];
+    for (const child of children) {
       const id = child.dataset.flip;
       if (!id) continue;
       const pos = { x: child.offsetLeft, y: child.offsetTop };
       next.set(id, pos);
-      if (!animate || first) continue;
+    }
+    // Finish every layout read before the first animation writes styles.
+    if (prev.current.size) for (const child of children) {
+      const id = child.dataset.flip;
+      if (!id) continue;
+      const pos = next.get(id)!;
       const p = prev.current.get(id);
       if (p) {
         const dx = p.x - pos.x;
@@ -298,7 +307,10 @@ export function useActiveRect(ref: RefObject<HTMLElement | null>, selector: stri
     if (!root) return setRect(null);
     const measure = () => {
       const el = root.querySelector<HTMLElement>(selector);
-      setRect(el ? { left: el.offsetLeft, top: el.offsetTop, width: el.offsetWidth, height: el.offsetHeight } : null);
+      if (!el) return setRect(null);
+      const left = el.offsetLeft, top = el.offsetTop, width = el.offsetWidth, height = el.offsetHeight;
+      setRect((old) => old && left === old.left && top === old.top && width === old.width && height === old.height
+        ? old : { left, top, width, height });
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;
@@ -307,6 +319,22 @@ export function useActiveRect(ref: RefObject<HTMLElement | null>, selector: stri
     return () => ro.disconnect();
   }, deps);
   return rect;
+}
+
+/** Arrow keys move and select within a group of tabs or radio buttons. */
+export function navigateChoices(e: KeyboardEvent) {
+  if (e.altKey || e.metaKey || e.ctrlKey || e.isComposing) return;
+  const keys = ["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp", "Home", "End"];
+  if (!keys.includes(e.key)) return;
+  const root = e.currentTarget as HTMLElement;
+  const choices = [...root.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+  const i = choices.indexOf(e.target as HTMLButtonElement);
+  if (i < 0) return;
+  e.preventDefault();
+  const delta = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : -1;
+  const next = e.key === "Home" ? 0 : e.key === "End" ? choices.length - 1 : (i + delta + choices.length) % choices.length;
+  choices[next].focus();
+  if (next !== i) choices[next].click();
 }
 
 export function DlgHead({ title, sub }: { title: string; sub?: ComponentChildren }) {

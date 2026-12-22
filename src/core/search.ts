@@ -712,7 +712,7 @@ async function resolveLink(raw: string, signal: AbortSignal): Promise<Result[]> 
 }
 
 // ---------- matching + merging ----------
-type Like = { title: string; kind: Kind; fmt?: Fmt; year?: number; alt?: string[]; imdb?: string; src?: string; url?: string };
+type Like = { title: string; kind: Kind; bucket?: boolean; fmt?: Fmt; year?: number; alt?: string[]; imdb?: string; src?: string; url?: string };
 
 const TEXT_FMTS: Cat[] = ["novel", "lnovel", "wnovel", "book"];
 
@@ -736,6 +736,7 @@ const namesOf = (r: Like) => {
 
 /** Same work? Same IMDb id, or a shared name + compatible type + years at most 1 apart (or unknown). */
 export function sameWork(a: Like, b: Like): boolean {
+  if (!!a.bucket !== !!b.bucket) return false;
   if (a.src?.startsWith("url:") && b.src?.startsWith("url:")) return (!!a.url && a.url === b.url) || a.src === b.src;
   const imdbA = a.imdb ?? a.src?.match(/^imdb:(tt\d+)$/)?.[1];
   const imdbB = b.imdb ?? b.src?.match(/^imdb:(tt\d+)$/)?.[1];

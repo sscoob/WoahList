@@ -55,7 +55,7 @@ export function ModalHost() {
   const [dragY, setDragY] = useState(0);
   const modalRef = useRef<HTMLDivElement>(null);
   const opener = useRef<HTMLElement | null>(null);
-  const swipeRef = useRef<{ y: number; active: boolean } | null>(null);
+  const swipeRef = useRef<{ x: number; y: number; active: boolean } | null>(null);
 
   useLayoutEffect(() => {
     if (modal && !shown) opener.current = document.activeElement as HTMLElement;
@@ -102,7 +102,7 @@ export function ModalHost() {
           (e.shiftKey ? last : first).focus();
         }
       }
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !e.isComposing) {
         e.preventDefault();
         sfx.close();
         closeModal();
@@ -122,12 +122,16 @@ export function ModalHost() {
     if (target?.closest(".rate-track, input, textarea, select")) return;
     const scroller = modalRef.current?.querySelector<HTMLElement>(".sheet, .dlg, .add-list");
     if (scroller && scroller.scrollTop > 4) return;
-    swipeRef.current = { y: e.touches[0].clientY, active: false };
+    swipeRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY, active: false };
   };
   const onTouchMove = (e: TouchEvent) => {
     const s = swipeRef.current;
     if (!s || e.touches.length !== 1) return;
     const dy = e.touches[0].clientY - s.y;
+    if (!s.active && (dy < -10 || Math.abs(e.touches[0].clientX - s.x) > 10)) {
+      swipeRef.current = null;
+      return;
+    }
     if (dy > 10) {
       s.active = true;
       setDragY(Math.min(dy * 0.85, 260));
@@ -900,6 +904,7 @@ const SHORTCUTS: [string[], string][] = [
   [["Ctrl+K", "/"], "Add a title, goal or link"],
   [["Ctrl+V"], "Paste any link directly onto a list"],
   [["Ctrl+F"], "Filter items in the current view"],
+  [["Alt", "↑ / ↓"], "Move a card in queue order"],
   [["1 – 4"], "Switch tabs in the current list"],
   [["W", "R", "B"], "Switch between Watchlist, Readlist and Bucketlist"],
   [["5 – 8"], "Jump to Live, Sites, Activity, People"],

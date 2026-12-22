@@ -5,7 +5,7 @@ import { catOf, colorOf, fmtRating } from "../core/model";
 import { sfx } from "../core/sfx";
 import { computeRoomStats, type MemberStat } from "../core/stats";
 import { openModal, useApp } from "../core/store";
-import { Avatar, Empty, KindIcon, RatingChip, cx } from "./common";
+import { Avatar, BucketIcon, Empty, KindIcon, RatingChip, cx } from "./common";
 
 export function StatsPanel({ view }: { view: RoomView }) {
   const myPub = useApp((s) => s.me?.pub);
@@ -15,7 +15,7 @@ export function StatsPanel({ view }: { view: RoomView }) {
     return (
       <Empty
         title="Not enough ratings yet"
-        text="Rate at least 2 titles to see taste matches, awards, and top picks."
+        text="Add two ratings to see your first stats. Rate the same things as a friend to compare tastes."
         face="sleepy"
       />
     );
@@ -73,7 +73,7 @@ export function StatsPanel({ view }: { view: RoomView }) {
       <div class="stats-overview" style={{ "--i": 0 }}>
         <div class="stat-tile">
           <b>{stats.totalItems}</b>
-          <span>{stats.totalItems === 1 ? "Title" : "Titles"}</span>
+          <span>{stats.totalItems === 1 ? "Item" : "Items"}</span>
         </div>
         <div class="stat-tile">
           <b>{stats.finishedCount}</b>
@@ -169,7 +169,7 @@ export function StatsPanel({ view }: { view: RoomView }) {
                 <span class="stats-item-main">
                   <b>{item.title}</b>
                   <small>
-                    <KindIcon kind={catOf(item)} size={12} />
+                    {item.bucket ? <BucketIcon cat={item.bcat} size={12} /> : <KindIcon kind={catOf(item)} size={12} />}
                     <span>{item.year ?? ""}</span>
                   </small>
                 </span>
@@ -190,7 +190,7 @@ export function StatsPanel({ view }: { view: RoomView }) {
             <span class="stats-item-main">
               <b>{stats.mostControversial.item.title}</b>
               <small>
-                <KindIcon kind={catOf(stats.mostControversial.item)} size={12} />
+                {stats.mostControversial.item.bucket ? <BucketIcon cat={stats.mostControversial.item.bcat} size={12} /> : <KindIcon kind={catOf(stats.mostControversial.item)} size={12} />}
                 <span>
                   Rated from {fmtRating(stats.mostControversial.min)} to {fmtRating(stats.mostControversial.max)}
                 </span>
@@ -208,14 +208,14 @@ export function StatsPanel({ view }: { view: RoomView }) {
       {topCats.length > 0 && (
         <section class="stats-card" style={{ "--i": 5 }}>
           <div class="stats-head">
-            <h3>What you watch and read</h3>
+            <h3>What’s on your lists</h3>
             <span class="muted small">{stats.totalItems} total</span>
           </div>
           <div class="cat-bars">
             {topCats.map((c) => (
               <div key={c.cat} class="cat-row">
                 <span class="cat-label">
-                  <KindIcon kind={c.cat} size={13} />
+                  {c.cat === "bucket" ? <BucketIcon size={13} /> : <KindIcon kind={c.cat} size={13} />}
                   <span>{c.label}</span>
                 </span>
                 <div class="stats-bar">

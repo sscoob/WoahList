@@ -1,10 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
 import worker from "../src/sw-template.js?raw";
+import { copyText } from "../src/ui/common";
 
 declare const __BUILD_ID__: string;
 
 it("reports blocked clipboard access and removes the temporary copy field", async () => {
-  vi.resetModules();
   const field = { style: {}, select: vi.fn(), remove: vi.fn() };
   vi.stubGlobal("HTMLElement", class {});
   vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn().mockRejectedValue(new Error("Denied")) } });
@@ -12,7 +12,6 @@ it("reports blocked clipboard access and removes the temporary copy field", asyn
     createElement: () => field, body: { appendChild: vi.fn() },
     execCommand: vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true),
   });
-  const { copyText } = await import("../src/ui/common");
   expect(await copyText("Test")).toBe(false);
   expect(await copyText("Test")).toBe(true);
   expect(field.remove).toHaveBeenCalledTimes(2);
@@ -112,6 +111,8 @@ it("defers automatic updates while editing, and offers the button after a stale 
   await vi.advanceTimersByTimeAsync(500);
   expect(location.reload).toHaveBeenCalledTimes(1);
   vi.resetModules();
+  // A background launch against a stale CDN page must also respect the retry guard.
+  doc.visibilityState = "hidden";
   (await import("../src/core/store")).app.set({ boot: "ready" });
   (await import("../src/core/update")).startUpdates();
   await vi.advanceTimersByTimeAsync(500);

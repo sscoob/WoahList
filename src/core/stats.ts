@@ -3,7 +3,7 @@ import { CATS, CAT_LABEL, catOf, type Cat } from "./model";
 import type { Item, MemberView, RoomView } from "./crdt";
 
 export interface CategoryCount {
-  cat: Cat;
+  cat: Cat | "bucket";
   label: string;
   count: number;
 }
@@ -60,12 +60,16 @@ export function computeRoomStats(view: RoomView, myPub?: string): RoomStats {
 
   let totalRatings = 0;
   let ratingSum = 0;
-  const catMap = new Map<Cat, number>();
+  const catMap = new Map<CategoryCount["cat"], number>();
+  const rated = new Map<string, Item[]>();
 
   for (const item of view.items) {
-    const cat = catOf(item);
+    const cat = item.bucket ? "bucket" : catOf(item);
     catMap.set(cat, (catMap.get(cat) ?? 0) + 1);
-    for (const val of Object.values(item.ratings)) {
+    for (const [pub, val] of Object.entries(item.ratings)) {
+      const list = rated.get(pub) ?? [];
+      list.push(item);
+      rated.set(pub, list);
       totalRatings++;
       ratingSum += val;
     }
@@ -73,9 +77,10 @@ export function computeRoomStats(view: RoomView, myPub?: string): RoomStats {
 
   const groupAvg = totalRatings > 0 ? ratingSum / totalRatings : null;
 
+  const categories: CategoryCount["cat"][] = [...CATS, "bucket"];
   const categoryCounts: CategoryCount[] = [...catMap.entries()]
-    .map(([cat, count]) => ({ cat, label: CAT_LABEL[cat], count }))
-    .sort((a, b) => b.count - a.count || CATS.indexOf(a.cat) - CATS.indexOf(b.cat));
+    .map(([cat, count]) => ({ cat, label: cat === "bucket" ? "Bucketlist" : CAT_LABEL[cat], count }))
+    .sort((a, b) => b.count - a.count || categories.indexOf(a.cat) - categories.indexOf(b.cat));
 
   const activeMembers = view.members.filter((m) => !m.left);
 
@@ -85,7 +90,7 @@ export function computeRoomStats(view: RoomView, myPub?: string): RoomStats {
     let count = 0;
     let sum = 0;
     let elevens = 0;
-    for (const item of view.items) {
+    for (const item of rated.get(member.pub) ?? []) {
       const r = item.ratings[member.pub];
       if (r !== undefined) {
         count++;
@@ -128,16 +133,19 @@ export function computeRoomStats(view: RoomView, myPub?: string): RoomStats {
 
   // Pairwise taste matches for active members sharing >= 2 rated items.
   const tasteMatches: TasteMatch[] = [];
-  for (let i = 0; i < activeMembers.length; i++) {
-    for (let j = i + 1; j < activeMembers.length; j++) {
-      let a = activeMembers[i];
-      let b = activeMembers[j];
+  const eligible = activeMembers.filter((m) => (rated.get(m.pub)?.length ?? 0) >= MIN_SHARED_FOR_MATCH);
+  for (let i = 0; i < eligible.length; i++) {
+    for (let j = i + 1; j < eligible.length; j++) {
+      let a = eligible[i];
+      let b = eligible[j];
       if (myPub && b.pub === myPub) {
         [a, b] = [b, a];
       }
       let shared = 0;
       let diffSum = 0;
-      for (const item of view.items) {
+      const left = rated.get(a.pub)!;
+      const right = rated.get(b.pub)!;
+      for (const item of left.length < right.length ? left : right) {
         const ra = item.ratings[a.pub];
         const rb = item.ratings[b.pub];
         if (ra !== undefined && rb !== undefined) {
