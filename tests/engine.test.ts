@@ -498,3 +498,33 @@ it("broadcasts watch party pings, handles peer ready-check toasts, and cancels c
   await relay.receive(sign(peerSk, KIND_PRESENCE, [["t", tTag(tag)]], late, Math.floor(now / 1000) - 200));
   expect(app.get().presence[tag][peerPub].party).toBeUndefined();
 });
+
+
+it("batches multi-item moves, removals, restores, and edits year cleanly", async () => {
+  const tag = (await engine.createRoom("Batch", "", 0))!;
+  const a = engine.addCustom(tag, "First", "movie", undefined, "backlog");
+  const b = engine.addCustom(tag, "Second", "show", undefined, "backlog");
+  const c = engine.addCustom(tag, "Third", "anime", undefined, "backlog");
+
+  // Batch move preserves selection order in Next Up.
+  expect(engine.batchSetStatus(tag, [c, a], "next")).toBe(2);
+  expect(engine.getRoom(tag)!.watchByStatus.next.map((i) => i.id)).toEqual([c, a]);
+  expect(engine.getRoom(tag)!.watchByStatus.backlog.map((i) => i.id)).toEqual([b]);
+
+  // Moving items already in target status is a no-op.
+  expect(engine.batchSetStatus(tag, [c, a], "next")).toBe(0);
+
+  // Batch remove + restore works atomically.
+  const removed = engine.batchRemoveItems(tag, [a, b, "missing"]);
+  expect(removed).toEqual([a, b]);
+  expect(engine.getRoom(tag)!.items.map((i) => i.id)).toEqual([c]);
+  engine.batchRestoreItems(tag, removed);
+  expect(engine.getRoom(tag)!.items).toHaveLength(3);
+
+  // Edit year adds and clears cleanly.
+  const item = engine.getRoom(tag)!.byId.get(a)!;
+  engine.editItem(tag, item, { year: 2024 });
+  expect(engine.getRoom(tag)!.byId.get(a)!.year).toBe(2024);
+  engine.editItem(tag, engine.getRoom(tag)!.byId.get(a)!, { year: undefined });
+  expect(engine.getRoom(tag)!.byId.get(a)!.year).toBeUndefined();
+});

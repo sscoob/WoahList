@@ -1,6 +1,6 @@
 import { Component, type ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { Menu, PanelRight, Plus, ScreenShare, ScreenShareOff, Search, UserPlus, Sparkles, WifiOff, X } from "lucide-preact";
+import { ArrowUp, Menu, PanelRight, Plus, ScreenShare, ScreenShareOff, Search, UserPlus, Sparkles, WifiOff, X } from "lucide-preact";
 import { app, channelFor, isBoardChannel, shelfOfChannel, statusOfChannel, TOGETHER, dismissToast, openModal, useApp, type Channel, type Toast } from "../core/store";
 import { cancelParty, go, togglePartyReady } from "../core/engine";
 import { activeParty } from "../core/party";
@@ -70,8 +70,10 @@ function Shell() {
   const watchingHere = useApp((s) => !!s.viewing && s.viewing.tag === s.active);
   const [filter, setFilter] = useState("");
   const [filterOpen, setFilterOpen] = useState(false);
+  const [showTop, setShowTop] = useState(false);
   const filterRef = useRef<HTMLInputElement>(null);
   const filterTarget = useRef<Channel | null>(null);
+  const topRef = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const edgeSwipe = useRef<{ x: number; y: number; opening: boolean } | null>(null);
   useNotifySound();
@@ -83,8 +85,17 @@ function Shell() {
       setFilterOpen(false);
     }
     filterTarget.current = null;
+    setShowTop(false);
+    topRef.current?.classList.remove("is-scrolled");
     clearTip();
   }, [channel, tag]);
+
+  const onScroll = () => {
+    const y = content.current?.scrollTop ?? 0;
+    topRef.current?.classList.toggle("is-scrolled", y > 8);
+    const shouldShow = y > 520;
+    setShowTop((prev) => (prev === shouldShow ? prev : shouldShow));
+  };
 
   useLayoutEffect(() => {
     if (filter && content.current) content.current.scrollTop = 0;
@@ -125,6 +136,10 @@ function Shell() {
         e.preventDefault();
         sfx.open();
         openModal({ type: "add" });
+      } else if ((k === "p" && mod && !e.shiftKey && !e.altKey) || (k === "g" && !typing && !mod && !e.altKey && !e.repeat)) {
+        e.preventDefault();
+        sfx.open();
+        openModal({ type: "jump" });
       } else if (k === "f" && mod && !e.shiftKey && !e.altKey && isBoardChannel(s.channel)) {
         e.preventDefault();
         setFilterOpen(true);
@@ -263,7 +278,7 @@ function Shell() {
       {nav}
       <div class="scrim" onClick={() => app.set({ drawer: false })} />
       <main class="main">
-        <header class="top">
+        <header class="top" ref={topRef}>
           <button class="icon-btn only-mobile" onClick={() => app.set({ drawer: true })} aria-label="Menu">
             <Menu size={22} />
           </button>
@@ -286,7 +301,7 @@ function Shell() {
             </div>
           )}
           <div class="top-actions">
-            {isBoardChannel(channel) && (
+            {isBoardChannel(channel) ? (
               <div class={cx("filter", (filterOpen || filter) && "is-open")}>
                 <input
                   ref={filterRef}
@@ -324,6 +339,17 @@ function Shell() {
                   {filter ? <X size={18} /> : <Search size={18} />}
                 </button>
               </div>
+            ) : (
+              <button
+                class="icon-btn"
+                {...tip("Quick jump (Ctrl+P)", "bottom")}
+                onClick={() => {
+                  sfx.open();
+                  openModal({ type: "jump" });
+                }}
+              >
+                <Search size={18} />
+              </button>
             )}
             <button
               class={cx("icon-btn only-wide", membersOpen && "is-on")}
@@ -348,7 +374,7 @@ function Shell() {
           </div>
         </header>
         {banners}
-        <div class="content" key={tag + channel} ref={content} tabIndex={-1}>
+        <div class="content" key={tag + channel} ref={content} tabIndex={-1} onScroll={onScroll}>
           {isBoardChannel(channel) ? (
             <Board key={tag + channel} tag={tag} view={view} shelf={shelf} status={status} filter={filter}
               clearFilter={() => { setFilter(""); setFilterOpen(false); }}
@@ -367,6 +393,19 @@ function Shell() {
           )}
         </div>
         {mini}
+        {showTop && !watchingHere && (
+          <button
+            class="to-top"
+            aria-label="Back to top"
+            onClick={() => {
+              sfx.tap();
+              content.current?.scrollTo({ top: 0, behavior: "smooth" });
+            }}
+          >
+            <ArrowUp size={16} />
+            <span>Top</span>
+          </button>
+        )}
         <button
           class={cx("fab only-mobile", channel === "live" && (watchingHere || streamingHere || !canStream()) && "is-hidden")}
           aria-label={primary.label}
@@ -397,8 +436,9 @@ function Banners() {
   const presence = useApp((s) => (s.active ? s.presence[s.active] : undefined));
   const myParty = useApp((s) => (s.active ? s.party[s.active] ?? null : null));
   const myReady = useApp((s) => (s.active ? s.partyReady[s.active] ?? null : null));
-  const now = useNow(10_000);
-  const partyInfo = tag && view && me ? activeParty(presence, myParty, myReady, me.pub, now) : null;
+  const hasAnyParty = !!myParty || !!Object.values(presence ?? {}).some((p) => !!p.party);
+  const now = useNow(10_000, hasAnyParty);
+  const partyInfo = tag && view && me && hasAnyParty ? activeParty(presence, myParty, myReady, me.pub, now) : null;
 
   if (!update && online && !partyInfo) return null;
 

@@ -1128,7 +1128,7 @@ export function addBucketItem(
   return id;
 }
 
-export function editItem(tag: string, item: Item, patch: Partial<Pick<ItemBase, "title" | "url" | "kind" | "fmt" | "bcat" | "sub">>) {
+export function editItem(tag: string, item: Item, patch: Partial<Pick<ItemBase, "title" | "url" | "kind" | "fmt" | "bcat" | "sub" | "year">>) {
   const base: ItemBase = {
     title: item.title,
     kind: item.kind,
@@ -1146,6 +1146,7 @@ export function editItem(tag: string, item: Item, patch: Partial<Pick<ItemBase, 
   };
   if (!base.url) delete base.url;
   if (!base.sub) delete base.sub;
+  if (!base.year) delete base.year;
   if (!base.fmt || base.kind !== "book") delete base.fmt;
   if (!base.bucket) delete base.bcat;
   else if (!base.bcat) delete base.bcat;
@@ -1155,6 +1156,27 @@ export function editItem(tag: string, item: Item, patch: Partial<Pick<ItemBase, 
 export function setStatus(tag: string, id: string, st: Status) {
   const now = Date.now();
   write(tag, [["s:" + id, { st, at: now, q: appendPosition(tag, st, now) }]]);
+}
+
+/** Moves multiple items to a status in one batched write, preserving selection order in Next Up. */
+export function batchSetStatus(tag: string, ids: readonly string[], st: Status): number {
+  const view = getRoom(tag);
+  if (!view || !ids.length) return 0;
+  const now = Date.now();
+  let q = appendPosition(tag, st, now);
+  const pairs: [string, unknown][] = [];
+  const seen = new Set<string>();
+  for (const id of ids) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const item = view.byId.get(id);
+    if (!item || item.status.st === st) continue;
+    pairs.push(["s:" + id, { st, at: now, q }]);
+    if (st === "next") q++;
+  }
+  if (!pairs.length) return 0;
+  write(tag, pairs);
+  return pairs.length;
 }
 
 export function moveToTop(tag: string, id: string) {
@@ -1232,6 +1254,20 @@ export function removeItem(tag: string, id: string) {
 
 export function restoreItem(tag: string, id: string) {
   write(tag, [["d:" + id, false]]);
+}
+
+export function batchRemoveItems(tag: string, ids: readonly string[]): string[] {
+  const view = getRoom(tag);
+  if (!view || !ids.length) return [];
+  const valid = [...new Set(ids)].filter((id) => view.byId.has(id));
+  if (!valid.length) return [];
+  write(tag, valid.map((id) => ["d:" + id, true]));
+  return valid;
+}
+
+export function batchRestoreItems(tag: string, ids: readonly string[]) {
+  if (!ids.length) return;
+  write(tag, [...new Set(ids)].map((id) => ["d:" + id, false]));
 }
 
 // ---------- sites ----------

@@ -30,6 +30,7 @@ import { Avatar, copyText, DlgHead, cx, isStandalone } from "./common";
 import { Logo } from "./Logo";
 import { ItemSheet } from "./ItemSheet";
 import { AddDialog } from "./AddDialog";
+import { JumpDialog } from "./JumpDialog";
 import { canPromptInstall, promptInstall } from "./install";
 import { GoLiveDialog } from "./Stream";
 
@@ -61,7 +62,8 @@ export function ModalHost({ children }: { children: ComponentChildren }) {
   useLayoutEffect(() => {
     if (modal && !shown) opener.current = document.activeElement as HTMLElement;
     if (!modal && !shown) {
-      opener.current?.focus({ preventScroll: true });
+      const target = opener.current?.isConnected ? opener.current : document.querySelector<HTMLElement>(".content");
+      target?.focus({ preventScroll: true });
       opener.current = null;
     }
   }, [modal, shown]);
@@ -114,7 +116,7 @@ export function ModalHost({ children }: { children: ComponentChildren }) {
   }, [!!modal]);
 
   if (!shown) return null;
-  const size = shown.type === "item" ? "lg" : shown.type === "add" ? "add" : "md";
+  const size = shown.type === "item" ? "lg" : shown.type === "add" ? "add" : shown.type === "jump" ? "jump" : "md";
 
   const onTouchStart = (e: TouchEvent) => {
     swipeRef.current = null;
@@ -165,7 +167,7 @@ export function ModalHost({ children }: { children: ComponentChildren }) {
         style={dragY > 0 ? { transform: `translateY(${dragY}px)` } : undefined}
         role="dialog"
         tabIndex={-1}
-        aria-label={shown.type === "item" ? "Title details" : shown.type === "add" ? "Add titles" : "WoahList"}
+        aria-label={shown.type === "item" ? "Title details" : shown.type === "add" ? "Add titles" : shown.type === "jump" ? "Quick jump" : "WoahList"}
         aria-modal="true"
         onTouchStart={onTouchStart}
         onTouchMove={onTouchMove}
@@ -185,9 +187,11 @@ export function ModalHost({ children }: { children: ComponentChildren }) {
 function renderModal(m: Modal) {
   switch (m.type) {
     case "item":
-      return <ItemSheet id={m.id} />;
+      return <ItemSheet id={m.id} ids={m.ids} />;
     case "add":
       return <AddDialog initialQuery={m.query} />;
+    case "jump":
+      return <JumpDialog />;
     case "create":
       return <CreateJoin />;
     case "join":
@@ -904,8 +908,11 @@ function InstallHelp() {
 
 const SHORTCUTS: [string[], string][] = [
   [["Ctrl+K", "/"], "Add a title, goal or link"],
+  [["Ctrl+P", "G"], "Quick jump to any title, tab or action"],
   [["Ctrl+V"], "Paste any link directly onto a list"],
   [["Ctrl+F"], "Filter items in the current view"],
+  [["←", "→"], "Step to previous or next item in details"],
+  [["Shift", "Click"], "Select multiple items to move or remove"],
   [["Alt", "↑ / ↓"], "Move a card in queue order"],
   [["1 – 4"], "Switch tabs in the current list"],
   [["W", "R", "B"], "Switch between Watchlist, Readlist and Bucketlist"],
@@ -913,7 +920,7 @@ const SHORTCUTS: [string[], string][] = [
   [["[", "]"], "Switch between your shared lists"],
   [["F", "M"], "Full screen or mute while watching a stream"],
   [["?"], "Open this shortcuts list"],
-  [["Esc"], "Close any dialog or panel"],
+  [["Esc"], "Close any dialog, panel or selection"],
 ];
 
 function ShortcutsDialog() {

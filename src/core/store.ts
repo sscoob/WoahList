@@ -37,6 +37,7 @@ export interface Settings {
   volume: number;
   theme?: ThemePref;
   layout?: "grid" | "list";
+  folded?: Shelf[];
   stream?: StreamOpts;
   /** stream player volume 0..1 and mute */
   svol?: number;
@@ -112,7 +113,8 @@ export interface Presence {
 
 export type Modal =
   | { type: "add"; query?: string }
-  | { type: "item"; id: string }
+  | { type: "item"; id: string; ids?: string[] }
+  | { type: "jump" }
   | { type: "invite" }
   | { type: "create" }
   | { type: "join"; code?: string }

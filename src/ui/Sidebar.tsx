@@ -15,6 +15,7 @@ import {
   Pencil,
   ScreenShare,
   ScreenShareOff,
+  Search,
   Settings,
   Sparkles,
   UserPlus,
@@ -71,17 +72,15 @@ export function Sidebar() {
   const listRef = useRef<HTMLDivElement>(null);
   const lives = useLives(tag);
   const myLive = useApp((s) => !!s.stream && s.stream.tag === s.active);
-  const [folded, setFolded] = useState(new Set<string>());
+  const foldedList = useApp((s) => s.settings.folded);
+  const foldedKey = foldedList?.join(",") ?? "";
+  const folded = new Set(foldedList ?? []);
   const current = isBoardChannel(channel) ? shelfOfChannel(channel) : null;
-  const bar = useActiveRect(listRef, ".channel-row.is-active", [channel, tag, folded, view ? 1 : 0, lives.length, myLive]);
+  const bar = useActiveRect(listRef, ".channel-row.is-active", [channel, tag, foldedKey, view ? 1 : 0, lives.length, myLive]);
   useEffect(() => {
-    if (current) setFolded((prev) => {
-      if (!prev.has(current)) return prev;
-      const next = new Set(prev);
-      next.delete(current);
-      return next;
-    });
-  }, [channel, tag]);
+    if (!current || !foldedList?.includes(current)) return;
+    updateSettings({ folded: foldedList.filter((s) => s !== current) });
+  }, [channel, tag, current, foldedKey]);
   useEffect(() => {
     const list = listRef.current;
     if (!list) return;
@@ -89,7 +88,7 @@ export function Sidebar() {
     const heading = active?.closest('[role="group"]')?.querySelector<HTMLElement>(".side-cat");
     if (heading && heading.offsetTop < list.scrollTop) list.scrollTop = heading.offsetTop;
     active?.scrollIntoView({ block: "nearest" });
-  }, [channel, tag, folded]);
+  }, [channel, tag, foldedKey]);
 
   if (!tag) return <aside class="sidebar sidebar--empty" />;
 
@@ -129,10 +128,22 @@ export function Sidebar() {
   return (
     <aside class="sidebar">
       <div class="side-head">
-        <button class={cx("side-title", menu && "is-open")} onClick={() => setMenu(!menu)} aria-expanded={menu}>
-          <span class="side-name">{meta?.name ?? "Joining…"}</span>
-          <ChevronDown size={18} class="side-chev" />
-        </button>
+        <div class="side-head-row">
+          <button class={cx("side-title", menu && "is-open")} onClick={() => setMenu(!menu)} aria-expanded={menu}>
+            <span class="side-name">{meta?.name ?? "Joining…"}</span>
+            <ChevronDown size={18} class="side-chev" />
+          </button>
+          <button
+            class="icon-btn side-jump"
+            {...tip("Quick jump (Ctrl+P)", "bottom")}
+            onClick={() => {
+              sfx.open();
+              openModal({ type: "jump" });
+            }}
+          >
+            <Search size={16} />
+          </button>
+        </div>
         <div class="side-sub">
           {memberCount} {memberCount === 1 ? "person" : "people"} · {titles} {titles === 1 ? "item" : "items"}
         </div>
@@ -150,10 +161,8 @@ export function Sidebar() {
               <button class={cx("side-cat side-cat--row", current === shelf && "is-current")}
                 aria-expanded={open} onClick={() => {
                   sfx.tap();
-                  const next = new Set(folded);
-                  if (open) next.add(shelf);
-                  else next.delete(shelf);
-                  setFolded(next);
+                  const next = open ? [...folded, shelf] : [...folded].filter((s) => s !== shelf);
+                  updateSettings({ folded: next });
                 }}>
                 <ChevronDown size={14} />
                 <span>{SHELF_LABEL[shelf]}</span>

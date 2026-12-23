@@ -401,12 +401,14 @@ export function FaceMark({ mood = "woah", size = 72 }: { mood?: "woah" | "sleepy
   );
 }
 
-export function useNow(every = 30_000) {
+export function useNow(every = 30_000, active = true) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
+    if (!active) return;
+    setNow(Date.now());
     const t = setInterval(() => setNow(Date.now()), every);
     return () => clearInterval(t);
-  }, [every]);
+  }, [every, active]);
   return now;
 }
 

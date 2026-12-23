@@ -70,6 +70,13 @@ export function RatingSlider({ value, onCommit }: { value: number | null; onComm
     setLive(value);
   };
   const onKey = (e: KeyboardEvent) => {
+    if ((e.key === "Backspace" || e.key === "Delete") && value !== null) {
+      e.preventDefault();
+      setLive(null);
+      onCommit(null);
+      sfx.unpop();
+      return;
+    }
     const cur = live ?? 0;
     let v: number | null = null;
     if (e.key === "ArrowRight" || e.key === "ArrowUp") v = Math.min(RATING_MAX, cur + 1);
@@ -92,7 +99,9 @@ export function RatingSlider({ value, onCommit }: { value: number | null; onComm
   };
 
   const pct = live === null ? null : ((live - RATING_MIN) / SPAN) * 100;
+  const negFivePct = ((-5 - RATING_MIN) / SPAN) * 100;
   const zeroPct = (-RATING_MIN / SPAN) * 100;
+  const fivePct = ((5 - RATING_MIN) / SPAN) * 100;
   const tenPct = ((10 - RATING_MIN) / SPAN) * 100;
   const color = live === null ? "var(--faint)" : ratingColor(live);
 
@@ -160,7 +169,9 @@ export function RatingSlider({ value, onCommit }: { value: number | null; onComm
         onKeyDown={onKey}
       >
         <div class="rate-rail">
+          <span class="rate-mid" style={{ left: `${negFivePct}%` }} />
           <span class="rate-zero" style={{ left: `${zeroPct}%` }} />
+          <span class="rate-mid" style={{ left: `${fivePct}%` }} />
           <span class="rate-ten" style={{ left: `${tenPct}%` }} />
           {pct !== null && (
             <span
@@ -177,7 +188,9 @@ export function RatingSlider({ value, onCommit }: { value: number | null; onComm
       </div>
       <div class="rate-scale">
         <button type="button" onClick={() => jump(RATING_MIN)}>-10</button>
+        <button type="button" class="rate-mid-label" style={{ left: `${negFivePct}%` }} onClick={() => jump(-5)}>-5</button>
         <button type="button" style={{ left: `${zeroPct}%` }} onClick={() => jump(0)}>0</button>
+        <button type="button" class="rate-mid-label" style={{ left: `${fivePct}%` }} onClick={() => jump(5)}>5</button>
         <button type="button" class="rate-ten-label" style={{ left: `${tenPct}%` }} onClick={() => jump(10)}>10</button>
         <button type="button" class="rate-eleven" onClick={() => jump(RATING_MAX)}>11</button>
       </div>

@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "preact/hooks";
-import { ArrowDown, ArrowUp, ArrowUpToLine, Check, Clock, Copy, ExternalLink, MapPin, Pencil, Play, Trash, X } from "lucide-preact";
-import { closeModal, toast, useApp } from "../core/store";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { ArrowDown, ArrowUp, ArrowUpToLine, Check, ChevronLeft, ChevronRight, Clock, Copy, ExternalLink, MapPin, Pencil, Play, Trash, X } from "lucide-preact";
+import { closeModal, openModal, toast, useApp } from "../core/store";
 import { editItem, moveInNext, moveToTop, rate, removeItem, restoreItem, setProgress, setTags, setTake, setWatching, startParty } from "../core/engine";
 import { BUCKET_CATS, BUCKET_CAT_LABEL, CATS, CAT_LABEL, MAX_TAGS, STATUSES, SHELF_LABEL, SHELF_STATUS_INFO, shelfOf, bumpProgress, catOf, colorOf, isReading, normalizeTags, ratingLabel, splitCat, type BucketCat, type Cat, type Fmt, type Kind, type ProgressVal, type Status } from "../core/model";
+import { neighborIds } from "../core/board";
 import { safeUrl, shelfItems } from "../core/crdt";
 import { prettyHost, siteSearchUrl } from "../core/search";
 import { sfx } from "../core/sfx";
@@ -61,7 +62,7 @@ function TagEditor({ tags, save, presets = MOODS }: { tags: string[]; save: (tag
   );
 }
 
-export function ItemSheet({ id }: { id: string }) {
+export function ItemSheet({ id, ids }: { id: string; ids?: string[] }) {
   const tag = useApp((s) => s.active);
   const view = useApp((s) => (s.active ? s.views[s.active] : undefined));
   const me = useApp((s) => s.me);
@@ -72,8 +73,30 @@ export function ItemSheet({ id }: { id: string }) {
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const segRef = useRef<HTMLDivElement>(null);
   const seg = useActiveRect(segRef, ".seg-btn.is-active", [item?.status.st, editing]);
+  const nav = useMemo(
+    () => (view ? neighborIds(ids, id, (itemId) => view.byId.has(itemId)) : { list: [], index: -1, prev: null, next: null }),
+    [ids, id, view],
+  );
 
   useEffect(() => () => clearTimeout(copyTimer.current), []);
+
+  // ArrowLeft / ArrowRight steps to prev/next title when not editing, typing, or using a slider/radiogroup.
+  useEffect(() => {
+    if (!nav.list.length || editing) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      const el = e.target as HTMLElement | null;
+      if (el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable || el.closest('[role="slider"], [role="radiogroup"]'))) return;
+      const targetId = e.key === "ArrowLeft" ? nav.prev : nav.next;
+      if (!targetId) return;
+      e.preventDefault();
+      sfx.tap();
+      openModal({ type: "item", id: targetId, ids: nav.list });
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [nav.prev, nav.next, nav.list, editing]);
 
   if (!tag || !view || !item || !me) {
     return (
@@ -120,16 +143,49 @@ export function ItemSheet({ id }: { id: string }) {
     <div class="sheet">
       <div class={cx("sheet-hero", isBucket && "sheet-hero--bucket")}>
         {bgPoster && !isBucket && <div class="sheet-backdrop" style={{ backgroundImage: `url("${bgPoster}")` }} />}
-        <button
-          class="icon-btn sheet-close"
-          onClick={() => {
-            sfx.close();
-            closeModal();
-          }}
-          {...tip("Close")}
-        >
-          <X size={20} />
-        </button>
+        <div class="sheet-top-acts">
+          {nav.list.length >= 2 && (
+            <div class="sheet-nav" role="group" aria-label="Browse titles">
+              <button
+                type="button"
+                class="icon-btn icon-btn--xs"
+                disabled={!nav.prev}
+                {...tip("Previous (←)", "bottom")}
+                onClick={() => {
+                  if (!nav.prev) return;
+                  sfx.tap();
+                  openModal({ type: "item", id: nav.prev, ids: nav.list });
+                }}
+              >
+                <ChevronLeft size={16} />
+              </button>
+              <span class="sheet-nav-pos" aria-live="polite">{nav.index + 1} / {nav.list.length}</span>
+              <button
+                type="button"
+                class="icon-btn icon-btn--xs"
+                disabled={!nav.next}
+                {...tip("Next (→)", "bottom")}
+                onClick={() => {
+                  if (!nav.next) return;
+                  sfx.tap();
+                  openModal({ type: "item", id: nav.next, ids: nav.list });
+                }}
+              >
+                <ChevronRight size={16} />
+              </button>
+            </div>
+          )}
+          <button
+            class="icon-btn sheet-close"
+            onClick={() => {
+              sfx.close();
+              closeModal();
+            }}
+            {...tip("Close", "bottom")}
+          >
+            <X size={20} />
+          </button>
+        </div>
         {isBucket ? (
           <button
             type="button"
@@ -688,28 +744,51 @@ function BucketEditForm({
   );
 }
 
-type EditPatch = { title: string; url?: string; kind: Kind; fmt?: Fmt };
+type EditPatch = { title: string; url?: string; kind: Kind; fmt?: Fmt; year?: number };
 
-function EditForm({ initial, onDone }: { initial: { title: string; url?: string; kind: Kind; fmt?: Fmt }; onDone: (p: EditPatch | null) => void }) {
+function EditForm({ initial, onDone }: { initial: { title: string; url?: string; kind: Kind; fmt?: Fmt; year?: number }; onDone: (p: EditPatch | null) => void }) {
   const [title, setTitle] = useState(initial.title);
+  const [year, setYear] = useState(initial.year ? String(initial.year) : "");
   const [url, setUrl] = useState(initial.url ?? "");
   const [cat, setCat] = useState<Cat>(catOf(initial));
   const [err, setErr] = useState("");
   const submit = (e: Event) => {
     e.preventDefault();
     if (!title.trim()) return setErr("Give it a title.");
+    const rawYear = year.trim();
+    let parsedYear: number | undefined;
+    if (rawYear) {
+      const n = Number(rawYear);
+      if (!Number.isInteger(n) || n < 1880 || n > 2100) return setErr("Year should be between 1880 and 2100.");
+      parsedYear = n;
+    }
     const u = url.trim();
     const fixed = u ? safeUrl(/^https?:\/\//i.test(u) ? u : "https://" + u) : undefined;
     if (u && !fixed) return setErr("That link doesn't look right.");
     const { kind, fmt } = splitCat(cat);
-    onDone({ title: title.trim(), url: fixed, kind, fmt });
+    onDone({ title: title.trim(), url: fixed, kind, fmt, year: parsedYear });
   };
   return (
     <form class="edit-form" onSubmit={submit}>
-      <label class="field">
-        <span>Title</span>
-        <input value={title} maxLength={200} onInput={(e) => setTitle((e.target as HTMLInputElement).value)} autoFocus />
-      </label>
+      <div class="edit-row-title">
+        <label class="field">
+          <span>Title</span>
+          <input value={title} maxLength={200} onInput={(e) => setTitle((e.target as HTMLInputElement).value)} autoFocus />
+        </label>
+        <label class="field edit-year">
+          <span>Year</span>
+          <input
+            value={year}
+            inputMode="numeric"
+            maxLength={4}
+            placeholder="2024"
+            onInput={(e) => {
+              setYear((e.target as HTMLInputElement).value.replace(/[^\d]/g, ""));
+              setErr("");
+            }}
+          />
+        </label>
+      </div>
       <label class="field">
         <span>{isReading(cat) ? "Link (where to read)" : "Link (where to watch)"}</span>
         <input value={url} placeholder="https://…" onInput={(e) => setUrl((e.target as HTMLInputElement).value)} />

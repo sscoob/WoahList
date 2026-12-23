@@ -74,6 +74,8 @@
   --shadow-fab: 0 12px 30px -8px var(--accent-glow), 0 8px 20px rgba(0, 0, 0, 0.5);
   --shadow-thumb: 0 4px 14px rgba(0, 0, 0, 0.5);
   --shadow-switch: none;
+  --shadow-top: 0 10px 28px -14px rgba(0, 0, 0, 0.78);
+  --highlight: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 
   --font: "Inter Variable", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
   --r-sm: 8px;
@@ -167,4 +169,6 @@
   --shadow-fab: 0 10px 24px -6px var(--accent-glow), 0 6px 16px rgba(17, 17, 19, 0.18);
   --shadow-thumb: 0 3px 10px rgba(17, 17, 19, 0.24);
   --shadow-switch: 0 1px 3px rgba(17, 17, 19, 0.22);
+  --shadow-top: 0 10px 24px -14px rgba(17, 17, 19, 0.16);
+  --highlight: inset 0 1px 0 rgba(255, 255, 255, 0.88);
 }

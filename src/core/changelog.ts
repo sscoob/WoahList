@@ -1,6 +1,16 @@
 // Newest first. The first note of the current version shows in the "Updated" toast.
 export const CHANGELOG: { version: string; date: string; notes: string[] }[] = [
   {
+    version: "1.1.0",
+    date: "2026-12-23",
+    notes: [
+      "Quick jump (Ctrl+P or G): find any title, goal, tab, or action across every list in one place.",
+      "Step through items with ← / → right inside the details sheet — no more closing and reopening cards.",
+      "Select multiple items at once (or Shift+Click) to move or remove them in one tap, with Undo.",
+      "Folded shelves now stay folded, rating slider got quicker ticks, plus sharper Dark and Light polish.",
+    ],
+  },
+  {
     version: "1.0.0",
     date: "2026-12-23",
     notes: [

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { ArrowUp, ArrowUpDown, BookOpen, Check, ChevronDown, CircleCheck, CircleDashed, CirclePlay, Compass, Dices, ExternalLink, LayoutGrid, List, ListOrdered, MapPin, Plus, Sparkles } from "lucide-preact";
+import { ArrowUp, ArrowUpDown, BookOpen, Check, CheckSquare, ChevronDown, CircleCheck, CircleDashed, CirclePlay, Compass, Dices, ExternalLink, LayoutGrid, List, ListOrdered, MapPin, Plus, Sparkles, Trash, X } from "lucide-preact";
 import { app, channelFor, dismissToast, openModal, toast, useApp, type Channel } from "../core/store";
-import { getRoom, moveInNext, reorderNext, setProgress, setStatus, toggleVote, updateSettings } from "../core/engine";
+import { batchRemoveItems, batchRestoreItems, batchSetStatus, getRoom, moveInNext, reorderNext, setProgress, setStatus, toggleVote, updateSettings } from "../core/engine";
 import { BUCKET_CATS, BUCKET_CAT_LABEL, CATS, CAT_LABEL, SHELF_LABEL, SHELF_STATUS_INFO, STATUSES, shelfOf, type BucketCat, type Shelf, bumpProgress, catOf, colorOf, type Cat, type Status } from "../core/model";
 import { boardMatches, pickIndex } from "../core/board";
 import { shelfItems, type Item, type RoomView } from "../core/crdt";
@@ -93,6 +93,8 @@ export function Board({ tag, view, shelf, status, filter, clearFilter, onJump }:
   const gridRef = useRef<HTMLDivElement>(null);
   const [dragId, setDragId] = useState<string | null>(null);
   const [dropAt, setDropAt] = useState<string | null | undefined>(undefined);
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
   const synced = useApp((s) => !view.items.length && s.synced[tag]);
 
   const bucketStats = useMemo(() => {
@@ -151,7 +153,87 @@ export function Board({ tag, view, shelf, status, filter, clearFilter, onJump }:
   }, [matches, needsRating, me, kind, bcat, mood, sort]);
 
   const order = useMemo(() => shown.map((i) => i.id).join(","), [shown]);
+  const shownIds = useMemo(() => shown.map((i) => i.id), [shown]);
   useFlip(gridRef, compact ? "list:" + order : order);
+  // Keep multi-select clean when items disappear or the user hits Escape.
+  useEffect(() => {
+    if (!selecting) return;
+    if (shown.length < 2) {
+      setSelecting(false);
+      setSelected(new Set());
+      return;
+    }
+    const valid = new Set(shownIds);
+    setSelected((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (valid.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [selecting, order]);
+  useEffect(() => {
+    if (!selecting) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !app.get().modal) {
+        e.preventDefault();
+        setSelecting(false);
+        setSelected(new Set());
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selecting]);
+
+  const toggleSelect = (id: string) => {
+    sfx.tap();
+    setSelecting(true);
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+  const exitSelect = () => {
+    setSelecting(false);
+    setSelected(new Set());
+  };
+  const runBatchMove = (st: Status, from?: Element | null) => {
+    const pickedIds = shownIds.filter((id) => selected.has(id));
+    if (!pickedIds.length) return;
+    const moved = batchSetStatus(tag, pickedIds, st);
+    exitSelect();
+    if (!moved) return;
+    if (st === "done") {
+      sfx.finish();
+      if (from) {
+        const c = centerOf(from);
+        confetti(c.x, c.y, 18);
+      }
+    } else sfx.pop();
+    toast(`Moved ${moved} ${moved === 1 ? (isBucket ? "goal" : "title") : (isBucket ? "goals" : "titles")} to ${SHELF_STATUS_INFO[shelf][st].label}`, { kind: "ok" });
+  };
+  const runBatchRemove = () => {
+    const pickedIds = shownIds.filter((id) => selected.has(id));
+    if (!pickedIds.length) return;
+    const removed = batchRemoveItems(tag, pickedIds);
+    exitSelect();
+    if (!removed.length) return;
+    sfx.remove();
+    toast(`Removed ${removed.length} ${removed.length === 1 ? (isBucket ? "goal" : "title") : (isBucket ? "goals" : "titles")}`, {
+      action: {
+        label: "Undo",
+        run: () => {
+          batchRestoreItems(tag, removed);
+          sfx.pop();
+        },
+      },
+      ms: 6500,
+    });
+  };
   // A random pick should never open an item that has since been filtered out.
   const currentOrder = useRef(order);
   currentOrder.current = order;
@@ -175,7 +257,7 @@ export function Board({ tag, view, shelf, status, filter, clearFilter, onJump }:
       if (!current || shelfOf(current) !== shelf || current.status.st !== status) return;
       lastPick.current = winner.id;
       sfx.success();
-      openModal({ type: "item", id: winner.id });
+      openModal({ type: "item", id: winner.id, ids: shownIds });
       if (pickToast.current !== null) dismissToast(pickToast.current);
       pickToast.current = toast(`Random pick: ${current.title}`, {
         kind: "ok", forItem: winner.id, ms: 8000, action: { label: "Spin again", run: () => pickRandom(true) },
@@ -229,8 +311,8 @@ export function Board({ tag, view, shelf, status, filter, clearFilter, onJump }:
   }
 
   const filtered = !!f || !!mood || needsRating || kind !== "all" || bcat !== "all";
-  const canDrag = status === "next" && !filtered && sort === "default";
-  const canPick = (status === "next" || status === "backlog") && shown.length >= 2;
+  const canDrag = status === "next" && !filtered && sort === "default" && !selecting;
+  const canPick = (status === "next" || status === "backlog") && shown.length >= 2 && !selecting;
   const showTools = items.length >= 2 || (!isBucket && items.length > 0);
 
   const commitDrop = () => {
@@ -329,6 +411,21 @@ export function Board({ tag, view, shelf, status, filter, clearFilter, onJump }:
                 Pick one
               </button>
             )}
+            {shown.length >= 2 && (
+              <button
+                class={cx("chip", selecting && "is-on")}
+                aria-pressed={selecting}
+                {...tip(selecting ? "Done selecting" : "Select multiple items")}
+                onClick={() => {
+                  sfx.tap();
+                  if (selecting) exitSelect();
+                  else setSelecting(true);
+                }}
+              >
+                <CheckSquare size={14} />
+                {selecting ? "Done" : "Select"}
+              </button>
+            )}
             <label class="sort-wrap" {...tip("Sort order")}>
               <ArrowUpDown size={13} />
               <select
@@ -380,10 +477,21 @@ export function Board({ tag, view, shelf, status, filter, clearFilter, onJump }:
         </div>
       )}
       {!shown.length ? (
-        <Empty title="No matches" text={f ? `Nothing here matches “${filter}”.` : isBucket ? "Try another category or tag." : "Try another type or tag."} />
+        <Empty
+          title="No matches"
+          text={
+            f && matches.others.length > 0
+              ? `Nothing in this tab matches “${filter}”. Jump to a tab above to see matches.`
+              : f
+                ? `Nothing here matches “${filter}”.`
+                : isBucket
+                  ? "Try another category or tag."
+                  : "Try another type or tag."
+          }
+        />
       ) : (
         <div
-          class={isBucket ? "bucket-list" : compact ? "compact-list" : "grid"}
+          class={cx(isBucket ? "bucket-list" : compact ? "compact-list" : "grid", selecting && "is-selecting")}
           onKeyDown={(e) => {
             if (!canDrag || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
             if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
@@ -413,12 +521,16 @@ export function Board({ tag, view, shelf, status, filter, clearFilter, onJump }:
               key={item.id}
               tag={tag}
               item={item}
+              ids={shownIds}
               index={i}
               view={view}
               rank={canDrag ? i + 1 : undefined}
               draggable={canDrag}
               dragging={dragId === item.id}
               compact={compact}
+              selecting={selecting}
+              selected={selected.has(item.id)}
+              onToggleSelect={() => toggleSelect(item.id)}
               dropBefore={canDrag && dragId !== null && dropAt === item.id && dragId !== item.id}
               dropAfter={canDrag && dragId !== null && dropAt === null && i === shown.length - 1 && dragId !== item.id}
               onDragStart={() => setDragId(item.id)}
@@ -432,13 +544,73 @@ export function Board({ tag, view, shelf, status, filter, clearFilter, onJump }:
           ))}
         </div>
       )}
+      {selecting && (
+        <div class="batch-bar" role="region" aria-label="Batch actions">
+          <div class="batch-head">
+            <div class="batch-info">
+              <b>{selected.size}</b>
+              <span>selected</span>
+              <button
+                type="button"
+                class="link-btn"
+                onClick={() => {
+                  sfx.tap();
+                  setSelected(selected.size === shownIds.length ? new Set() : new Set(shownIds));
+                }}
+              >
+                {selected.size === shownIds.length ? "Clear" : "Select all"}
+              </button>
+            </div>
+            <button
+              type="button"
+              class="icon-btn icon-btn--xs batch-close"
+              aria-label="Exit selection"
+              onClick={() => {
+                sfx.tap();
+                exitSelect();
+              }}
+            >
+              <X size={16} />
+            </button>
+          </div>
+          <div class="batch-acts">
+            {(["next", "watching", "backlog", "done"] as Status[])
+              .filter((st) => st !== status)
+              .map((st) => {
+                const I = st === "watching" && shelf === "read" ? BookOpen : st === "watching" && isBucket ? Compass : st === "backlog" && isBucket ? Sparkles : MOVE_ICON[st];
+                return (
+                  <button
+                    key={st}
+                    type="button"
+                    class={cx("btn btn--sm", st === "done" ? "btn--primary" : "btn--ghost")}
+                    disabled={!selected.size}
+                    onClick={(e) => runBatchMove(st, e.currentTarget)}
+                  >
+                    <I size={14} />
+                    <span>{SHELF_STATUS_INFO[shelf][st].short}</span>
+                  </button>
+                );
+              })}
+            <button
+              type="button"
+              class="btn btn--danger-ghost btn--sm batch-rm"
+              disabled={!selected.size}
+              onClick={runBatchRemove}
+              {...tip("Remove selected")}
+            >
+              <Trash size={14} />
+              <span class="batch-rm-lbl">Remove</span>
+            </button>
+          </div>
+        </div>
+      )}
     </>
   );
 }
 
 function BucketMeter({ stats }: { stats: { total: number; done: number; pct: number } }) {
   return (
-    <div class="bucket-meter" role="progressbar" aria-valuenow={stats.pct} aria-label={`Bucketlist progress: ${stats.done} of ${stats.total} checked off`}>
+    <div class={cx("bucket-meter", stats.pct === 100 && "is-complete")} role="progressbar" aria-valuenow={stats.pct} aria-label={`Bucketlist progress: ${stats.done} of ${stats.total} checked off`}>
       <div class="bucket-meter-top">
         <span class="bucket-meter-lbl">
           <Sparkles size={14} />
@@ -457,12 +629,16 @@ interface CardProps {
   me: string;
   tag: string;
   item: Item;
+  ids: string[];
   index: number;
   view: RoomView;
   rank?: number;
   draggable: boolean;
   dragging: boolean;
   compact: boolean;
+  selecting: boolean;
+  selected: boolean;
+  onToggleSelect: () => void;
   dropBefore: boolean;
   dropAfter: boolean;
   onDragStart: () => void;
@@ -487,7 +663,7 @@ function BucketCard(props: CardProps) {
     <div
       ref={ref}
       data-flip={item.id}
-      class={cx("bcard", isDone && "is-done", props.dragging && "is-dragging", props.dropBefore && "is-drop", props.dropAfter && "is-drop-after")}
+      class={cx("bcard", isDone && "is-done", props.selected && "is-selected", props.dragging && "is-dragging", props.dropBefore && "is-drop", props.dropAfter && "is-drop-after")}
       style={{ "--i": Math.min(props.index, 14) }}
       draggable={props.draggable}
       onDragStart={(e) => {
@@ -509,23 +685,44 @@ function BucketCard(props: CardProps) {
       }}
       onDragEnd={props.onDragEnd}
     >
-      <button
-        type="button"
-        class={cx("bcheck", isDone && "is-on")}
-        role="checkbox"
-        aria-checked={isDone}
-        {...tip(isDone ? `Uncheck ${item.title}` : `Check off ${item.title}`)}
-        onClick={toggleCheck}
-      >
-        {isDone && <Check size={14} strokeWidth={3} />}
-      </button>
+      {props.selecting ? (
+        <button
+          type="button"
+          class={cx("select-mark", props.selected && "is-on")}
+          role="checkbox"
+          aria-checked={props.selected}
+          aria-label={`Select ${item.title}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            props.onToggleSelect();
+          }}
+        >
+          {props.selected && <Check size={14} strokeWidth={3} />}
+        </button>
+      ) : (
+        <button
+          type="button"
+          class={cx("bcheck", isDone && "is-on")}
+          role="checkbox"
+          aria-checked={isDone}
+          {...tip(isDone ? `Uncheck ${item.title}` : `Check off ${item.title}`)}
+          onClick={toggleCheck}
+        >
+          {isDone && <Check size={14} strokeWidth={3} />}
+        </button>
+      )}
 
       <button
         type="button"
         class="bcard-main"
-        onClick={() => {
+        onClick={(e) => {
+          if (props.selecting || e.shiftKey) {
+            e.preventDefault();
+            props.onToggleSelect();
+            return;
+          }
           sfx.open();
-          openModal({ type: "item", id: item.id });
+          openModal({ type: "item", id: item.id, ids: props.ids });
         }}
       >
         <div class="bcard-head">
@@ -634,7 +831,7 @@ function Card(props: CardProps) {
     <div
       ref={ref}
       data-flip={item.id}
-      class={cx("card", count > 0 && "card--rated", props.dragging && "is-dragging", props.dropBefore && "is-drop", props.dropAfter && "is-drop-after")}
+      class={cx("card", count > 0 && "card--rated", props.selected && "is-selected", props.dragging && "is-dragging", props.dropBefore && "is-drop", props.dropAfter && "is-drop-after")}
       style={{ "--i": Math.min(props.index, 14) }}
       draggable={props.draggable}
       onDragStart={(e) => {
@@ -658,15 +855,26 @@ function Card(props: CardProps) {
     >
       <button
         class="card-hit"
-        onClick={() => {
+        aria-pressed={props.selecting ? props.selected : undefined}
+        onClick={(e) => {
+          if (props.selecting || e.shiftKey) {
+            e.preventDefault();
+            props.onToggleSelect();
+            return;
+          }
           sfx.open();
-          openModal({ type: "item", id: item.id });
+          openModal({ type: "item", id: item.id, ids: props.ids });
         }}
-        aria-label={`Open ${item.title}`}
+        aria-label={props.selecting ? `${props.selected ? "Deselect" : "Select"} ${item.title}` : `Open ${item.title}`}
       >
         <div class="card-poster">
           <Poster src={item.poster} title={item.title} kind={catOf(item)} />
-          {props.rank !== undefined && <span class="card-rank">{props.rank}</span>}
+          {props.selecting && (
+            <span class={cx("card-select", props.selected && "is-on")} aria-hidden="true">
+              {props.selected && <Check size={14} strokeWidth={3} />}
+            </span>
+          )}
+          {!props.selecting && props.rank !== undefined && <span class="card-rank">{props.rank}</span>}
           {!compact && score && <span class="card-score">{score}</span>}
           {!compact && count > 0 && (
             <span class="card-raters">
