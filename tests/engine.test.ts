@@ -4,6 +4,7 @@ import { decodeCode, encodeCode, encodeTransfer } from "../src/core/invite";
 import { importKey, openJson, sealJson } from "../src/core/crypto";
 import { roomKeys } from "../src/core/invite";
 import { putWinner } from "../src/core/crdt";
+import { boardMatches, filterActivity, pickIndex } from "../src/core/board";
 import { planImport } from "../src/core/import";
 import type { Winner } from "../src/core/model";
 
@@ -51,6 +52,64 @@ beforeEach(async () => {
   engine.createMe("Friend", 0);
 });
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+it("counts text, tag, place and category matches across tabs, even from an empty shelf", async () => {
+  const tag = (await engine.createRoom("Crew", "", 0))!;
+  engine.addCustom(tag, "Moon", "movie", undefined, "done");
+  const book = engine.addCustom(tag, "Orbit", "book", undefined, "watching");
+  engine.setTags(tag, book, ["moon light"]);
+  engine.addBucketItem(tag, { title: "Climb", sub: "Moon Peak", bcat: "travel" }, "backlog");
+  engine.addBucketItem(tag, { title: "Moon walk", bcat: "travel" }, "backlog");
+  const view = engine.getRoom(tag)!;
+  expect(boardMatches(view, "watch", "next", " Moon ")).toEqual({
+    items: [],
+    others: [
+      { shelf: "watch", status: "done", count: 1 },
+      { shelf: "read", status: "watching", count: 1 },
+      { shelf: "bucket", status: "backlog", count: 2 },
+    ],
+  });
+  expect(boardMatches(view, "read", "watching", "MOON  LIGHT")).toEqual({ items: [view.byId.get(book)], others: [] });
+  expect(boardMatches(view, "bucket", "backlog", "Travel").items).toHaveLength(2);
+  expect(boardMatches(view, "watch", "done", "  ")).toEqual({ items: view.watchByStatus.done, others: [] });
+});
+
+it("keeps hot takes with ratings and separates completions from ordinary moves", async () => {
+  const tag = (await engine.createRoom("Crew", "", 0))!;
+  const id = engine.addCustom(tag, "Orbit", "book", undefined, "next");
+  const goal = engine.addBucketItem(tag, { title: "Hike" }, "backlog")!;
+  vi.advanceTimersByTime(100);
+  engine.setStatus(tag, id, "watching");
+  engine.setStatus(tag, goal, "done");
+  engine.rate(tag, goal, 0);
+  engine.setTake(tag, id, "Good start");
+  engine.setProgress(tag, id, { at: "Ch. 2" });
+  const events = engine.getRoom(tag)!.activity;
+  expect(filterActivity(events, "All")).toBe(events);
+  expect(filterActivity(events, "Ratings").map((a) => a.type).sort()).toEqual(["rated", "take"]);
+  expect(filterActivity(events, "Added")).toHaveLength(2);
+  expect(filterActivity(events, "Finished").map((a) => a.itemId)).toEqual([goal]);
+  expect(filterActivity(events, "Progress").map((a) => a.itemId)).toEqual([id]);
+});
+
+it("spins without repeats and keeps every other choice reachable", () => {
+  expect(pickIndex(1, 0, 0.8)).toBe(0);
+  expect(pickIndex(2, -1, 0.99)).toBe(1);
+  expect(pickIndex(2, 1, 0.99)).toBe(0);
+  expect(pickIndex(2, 0, 0)).toBe(1);
+  expect([0, 0.5, 0.999].map((roll) => pickIndex(4, 1, roll))).toEqual([0, 2, 3]);
+});
+
+it("saves the layout locally and skips redundant read writes when changing tabs", async () => {
+  const tag = (await engine.createRoom("Crew", "", 0))!;
+  engine.updateSettings({ layout: "list" });
+  expect(JSON.parse(storage.get("wl:settings")!).layout).toBe("list");
+  app.set({ lastRead: {} });
+  const writes = vi.spyOn(localStorage, "setItem");
+  engine.go(tag, "done");
+  engine.go(tag, "read-next");
+  expect(writes.mock.calls.filter(([k]) => k === "wl:read")).toHaveLength(1);
+});
 
 it("appends new picks and moves after a drag even before the clock catches up", async () => {
   const tag = (await engine.createRoom("Crew", "", 0))!;

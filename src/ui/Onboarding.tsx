@@ -11,7 +11,7 @@ import { ColorRow } from "./Dialogs";
 export function Onboarding() {
   const pending = useApp((s) => s.pendingJoin);
   const [name, setName] = useState("");
-  const [color, setColor] = useState(Math.floor(Math.random() * 8));
+  const [color, setColor] = useState(() => Math.floor(Math.random() * 8));
   const [mode, setMode] = useState<"name" | "transfer">("name");
   const [code, setCode] = useState("");
   const [err, setErr] = useState("");
@@ -43,7 +43,7 @@ export function Onboarding() {
           {pending ? "You got invited to a list. Pick a name so your friends know it's you." : "Plan what to watch, read and do with friends. No accounts, no ads, free forever."}
         </p>
         {mode === "name" ? (
-          <form onSubmit={go} class="onboard-form">
+          <form key="name" onSubmit={go} class="onboard-form">
             <label class="field">
               <span>What should friends call you?</span>
               <div class="onboard-name">
@@ -61,16 +61,17 @@ export function Onboarding() {
               </div>
             </label>
             <ColorRow value={color} onChange={setColor} />
-            {err && <p class="form-err">{err}</p>}
+            {err && <p class="form-err" role="alert">{err}</p>}
             <button class="btn btn--primary btn--block btn--lg">
               {pending ? "Join the list" : "Let's go"} <ArrowRight size={18} />
             </button>
-            <button type="button" class="link-btn onboard-alt" onClick={() => setMode("transfer")}>
+            <button type="button" class="link-btn onboard-alt" onClick={() => { setErr(""); setMode("transfer"); }}>
               I have a transfer code from another device
             </button>
           </form>
         ) : (
           <form
+            key="transfer"
             class="onboard-form"
             onSubmit={async (e) => {
               e.preventDefault();
@@ -99,11 +100,11 @@ export function Onboarding() {
                 }}
               />
             </label>
-            {err && <p class="form-err">{err}</p>}
+            {err && <p class="form-err" role="alert">{err}</p>}
             <button class="btn btn--primary btn--block btn--lg" disabled={busy || !code.trim()}>
               Continue
             </button>
-            <button type="button" class="link-btn onboard-alt" onClick={() => setMode("name")}>
+            <button type="button" class="link-btn onboard-alt" disabled={busy} onClick={() => { setErr(""); setMode("name"); }}>
               Back
             </button>
           </form>

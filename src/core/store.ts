@@ -36,6 +36,7 @@ export interface Settings {
   sound: boolean;
   volume: number;
   theme?: ThemePref;
+  layout?: "grid" | "list";
   stream?: StreamOpts;
   /** stream player volume 0..1 and mute */
   svol?: number;
@@ -127,6 +128,7 @@ export type Modal =
 export interface Toast {
   id: number;
   text: string;
+  forItem?: string;
   kind?: "ok" | "error" | "info";
   action?: { label: string; run: () => void };
   ms?: number;
@@ -242,6 +244,7 @@ export function toast(text: string, opts: Omit<Toast, "id" | "text"> = {}) {
   return id;
 }
 export function dismissToast(id: number) {
+  if (!state.toasts.some((t) => t.id === id)) return;
   app.set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
 }
 

@@ -12,6 +12,7 @@ export function RatingSlider({ value, onCommit }: { value: number | null; onComm
   const [dragging, setDragging] = useState(false);
   const [bump, setBump] = useState(0);
   const trackRef = useRef<HTMLDivElement>(null);
+  const pointer = useRef<number | null>(null);
   const numRef = useRef<HTMLDivElement>(null);
   const liveRef = useRef(live);
   liveRef.current = live;
@@ -46,18 +47,27 @@ export function RatingSlider({ value, onCommit }: { value: number | null; onComm
   };
 
   const onDown = (e: PointerEvent) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || pointer.current !== null) return;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    pointer.current = e.pointerId;
     setDragging(true);
     set(fromX(e.clientX));
   };
   const onMove = (e: PointerEvent) => {
-    if (dragging) set(fromX(e.clientX));
+    if (pointer.current === e.pointerId) set(fromX(e.clientX));
   };
-  const onUp = () => {
-    if (!dragging) return;
+  const onUp = (e: PointerEvent) => {
+    if (pointer.current !== e.pointerId) return;
+    pointer.current = null;
     setDragging(false);
+    set(fromX(e.clientX));
     commit(liveRef.current);
+  };
+  const cancel = (e: PointerEvent) => {
+    if (pointer.current !== e.pointerId) return;
+    pointer.current = null;
+    setDragging(false);
+    setLive(value);
   };
   const onKey = (e: KeyboardEvent) => {
     const cur = live ?? 0;
@@ -140,12 +150,13 @@ export function RatingSlider({ value, onCommit }: { value: number | null; onComm
         aria-label="Your rating"
         aria-valuemin={RATING_MIN}
         aria-valuemax={RATING_MAX}
-        aria-valuenow={live ?? undefined}
+        aria-valuenow={live ?? 0}
         aria-valuetext={live === null ? "Not rated" : `${live} out of 10, ${ratingLabel(live)}`}
         onPointerDown={onDown}
         onPointerMove={onMove}
         onPointerUp={onUp}
-        onPointerCancel={() => { setDragging(false); setLive(value); }}
+        onPointerCancel={cancel}
+        onLostPointerCapture={cancel}
         onKeyDown={onKey}
       >
         <div class="rate-rail">

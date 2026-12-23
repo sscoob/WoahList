@@ -1,10 +1,11 @@
-import { useRef, useState } from "preact/hooks";
+import { useMemo, useRef, useState } from "preact/hooks";
 import { Pencil, Plus, RotateCcw, UserPlus } from "lucide-preact";
 import { isOnline, openModal, toast, useApp } from "../core/store";
 import { go, restoreItem, saveSite } from "../core/engine";
 import { watch } from "../core/stream";
 import { SHELF_STATUS_INFO, colorOf, ratingLabel } from "../core/model";
 import type { Act, RoomView, MemberView } from "../core/crdt";
+import { ACTIVITY_FILTERS, filterActivity, type ActivityFilter } from "../core/board";
 import { prettyHost } from "../core/search";
 import { sfx } from "../core/sfx";
 import { Avatar, Empty, RatingChip, cx, navigateChoices, timeAgo, tip, useActiveRect, useFlip } from "./common";
@@ -36,7 +37,7 @@ export function Sites({ tag, view }: { tag: string; view: RoomView }) {
       )}
       <div class="sites" ref={gridRef}>
         {view.sites.map((s, i) => (
-          <div class="site" key={s.id} data-flip={s.id} style={{ "--i": i }}>
+          <div class="site" key={s.id} data-flip={s.id} style={{ "--i": Math.min(i, 12) }}>
             <a class="site-hit" href={s.url} target="_blank" rel="noopener noreferrer" onClick={() => sfx.tap()}>
               <span class="site-icon">
                 <img src={favicon(s.url)} alt="" width={28} height={28} loading="lazy" referrerpolicy="no-referrer" />
@@ -44,7 +45,7 @@ export function Sites({ tag, view }: { tag: string; view: RoomView }) {
               <span class="site-name">{s.name}</span>
               <span class="site-host">{prettyHost(s.url)}</span>
             </a>
-            <button class="icon-btn site-edit" {...tip("Edit")} onClick={() => openModal({ type: "site", id: s.id })}>
+            <button class="icon-btn site-edit" {...tip(`Edit ${s.name}`)} onClick={() => openModal({ type: "site", id: s.id })}>
               <Pencil size={14} />
             </button>
           </div>
@@ -79,13 +80,11 @@ export function Sites({ tag, view }: { tag: string; view: RoomView }) {
 }
 
 // ---------------- Activity ----------------
-function dayLabel(t: number) {
-  const d = new Date(t);
-  const today = new Date();
-  const y = new Date();
-  y.setDate(today.getDate() - 1);
-  if (d.toDateString() === today.toDateString()) return "Today";
-  if (d.toDateString() === y.toDateString()) return "Yesterday";
+function dayLabel(d: Date, now: number) {
+  const reference = new Date(now);
+  if (d.toDateString() === reference.toDateString()) return "Today";
+  reference.setDate(reference.getDate() - 1);
+  if (d.toDateString() === reference.toDateString()) return "Yesterday";
   return d.toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" });
 }
 
@@ -146,13 +145,26 @@ function title(a: Act, view: RoomView) {
 export function ActivityFeed({ tag, view }: { tag: string; view: RoomView }) {
   const now = useApp((s) => s.tick);
   const timestamp = Math.max(now, Date.now());
+  const [filter, setFilter] = useState<ActivityFilter>("All");
+  const showFilters = view.activity.length >= 5;
+  const events = useMemo(() => filterActivity(view.activity, showFilters ? filter : "All"), [view.activity, filter, showFilters]);
   if (!view.activity.length) return <Empty title="Quiet in here" text="When people add, finish or rate things, it shows up here." face="sleepy" />;
   let last = "";
   return (
     <div class="feed">
-      {view.activity.map((a, i) => {
+      {showFilters && (
+        <div class="chips feed-filters" role="group" aria-label="Filter activity">
+          {ACTIVITY_FILTERS.map((option) => (
+            <button key={option} class={cx("chip", filter === option && "is-on")} aria-pressed={filter === option}
+              onClick={() => { sfx.tap(); setFilter(option); }}>{option}</button>
+          ))}
+        </div>
+      )}
+      {!events.length && <Empty title="Nothing here yet" text="Choose All to see the rest of the activity." face="sleepy" />}
+      {events.map((a, i) => {
         const m = view.memberMap.get(a.by);
-        const day = dayLabel(a.t);
+        const date = new Date(a.t);
+        const day = date.toDateString();
         const head = day !== last;
         last = day;
         const canRestore = a.type === "removed" && !!a.itemId && !view.byId.has(a.itemId);
@@ -160,7 +172,7 @@ export function ActivityFeed({ tag, view }: { tag: string; view: RoomView }) {
           <div key={a.key} class="feed-block" style={{ "--i": Math.min(i, 16) }}>
             {head && (
               <div class="feed-day">
-                <span>{day}</span>
+                <span>{dayLabel(date, timestamp)}</span>
               </div>
             )}
             <div class="act">
@@ -203,70 +215,6 @@ export function People({ tag, view, compact = false }: { tag: string; view: Room
   const [tab, setTab] = useState<"members" | "stats">("members");
   const segRef = useRef<HTMLDivElement>(null);
   const seg = useActiveRect(segRef, ".seg-btn.is-active", [tab, compact]);
-  const presence = useApp((s) => s.presence[tag]);
-  const me = useApp((s) => s.me);
-  const now = useApp((s) => s.tick);
-  const watching = useApp((s) => (s.watching?.tag === tag && s.watching.until > s.tick ? s.watching.title : undefined));
-  const streamSid = useApp((s) => (s.stream?.tag === tag ? s.stream.sid : undefined));
-  const viewingSid = useApp((s) => (s.viewing?.tag === tag && s.viewing.phase !== "ended" && s.viewing.phase !== "failed" ? s.viewing.sid : undefined));
-  const members = view.members.filter((m) => !m.left);
-  const t = Math.max(now, Date.now() - 1000);
-  const on = (m: MemberView) => m.pub === me?.pub || isOnline(presence?.[m.pub], t);
-  const online = members.filter(on);
-  const offline = members.filter((m) => !on(m));
-  const stats = (pub: string) => {
-    let n = 0;
-    let sum = 0;
-    for (const it of view.items) {
-      const v = it.ratings[pub];
-      if (v !== undefined) {
-        n++;
-        sum += v;
-      }
-    }
-    return { n, avg: n ? sum / n : null };
-  };
-  const row = (m: MemberView, isOn: boolean) => {
-    const status = m.pub === me?.pub ? watching : presence?.[m.pub]?.w;
-    const isLive = isOn && (m.pub === me?.pub ? !!streamSid : !!presence?.[m.pub]?.live);
-    const vSid = m.pub === me?.pub ? viewingSid : presence?.[m.pub]?.v;
-    const watchingWho = isOn && vSid ? members.find((x) => (x.pub === me?.pub ? streamSid : presence?.[x.pub]?.live?.sid) === vSid) : undefined;
-    const st = stats(m.pub);
-    const watchable = isLive && m.pub !== me?.pub;
-    const inner = (
-      <>
-        <Avatar name={m.name} color={m.color} size={compact ? 32 : 40} online={isOn} />
-        <div class="person-text">
-          <b style={{ "--mc": colorOf(m.color) }}>
-            {m.name}
-            {m.pub === me?.pub && <span class="pill pill--you">you</span>}
-            {isLive && <LivePill small />}
-          </b>
-          <small>{isLive ? (watchable ? "Tap to watch stream" : "Sharing your screen") : watchingWho ? `Watching ${watchingWho.name}'s stream` : isOn && status ? `Watching ${status}` : compact ? (isOn ? "Online" : "Offline") : `${st.n} rated${st.avg !== null ? ` · gives ${st.avg.toFixed(1)} on average` : ""}`}</small>
-        </div>
-      </>
-    );
-    if (watchable) {
-      return (
-        <button
-          key={m.pub}
-          class="person person--live"
-          onClick={() => {
-            sfx.tap();
-            go(tag, "live");
-            watch(tag, m.pub);
-          }}
-        >
-          {inner}
-        </button>
-      );
-    }
-    return (
-      <div key={m.pub} class={cx("person", !isOn && "is-off")}>
-        {inner}
-      </div>
-    );
-  };
   return (
     <div class={cx("people", compact && "people--compact")}>
       {!compact && (
@@ -302,25 +250,92 @@ export function People({ tag, view, compact = false }: { tag: string; view: Room
           </button>
         </div>
       )}
-      {!compact && tab === "stats" ? (
-        <StatsPanel view={view} />
-      ) : (
-        <>
-          {!compact && (
-            <button class="invite-banner" onClick={() => openModal({ type: "invite" })}>
-              <UserPlus size={22} />
-              <span>
-                <b>Invite friends</b>
-                <small>Anyone with the link can join and rate. No accounts.</small>
-              </span>
-            </button>
-          )}
-          <div class="side-cat">Online — {online.length}</div>
-          {online.map((m) => row(m, true))}
-          {offline.length > 0 && <div class="side-cat">Offline — {offline.length}</div>}
-          {offline.map((m) => row(m, false))}
-        </>
-      )}
+      {!compact && tab === "stats" ? <StatsPanel view={view} /> : <Members tag={tag} view={view} compact={compact} />}
     </div>
+  );
+}
+
+function Members({ tag, view, compact }: { tag: string; view: RoomView; compact: boolean }) {
+  const presence = useApp((s) => s.presence[tag]);
+  const me = useApp((s) => s.me);
+  const now = useApp((s) => s.tick);
+  const watching = useApp((s) => (s.watching?.tag === tag && s.watching.until > s.tick ? s.watching.title : undefined));
+  const streamSid = useApp((s) => (s.stream?.tag === tag ? s.stream.sid : undefined));
+  const viewingSid = useApp((s) => (s.viewing?.tag === tag && s.viewing.phase !== "ended" && s.viewing.phase !== "failed" ? s.viewing.sid : undefined));
+  const members = useMemo(() => view.members.filter((m) => !m.left), [view.members]);
+  const t = Math.max(now, Date.now() - 1000);
+  const on = (m: MemberView) => m.pub === me?.pub || isOnline(presence?.[m.pub], t);
+  const online = members.filter(on);
+  const offline = members.filter((m) => !on(m));
+  const ratings = useMemo(() => {
+    const totals = new Map<string, { n: number; sum: number }>();
+    if (compact) return totals;
+    for (const it of view.items) {
+      for (const [pub, value] of Object.entries(it.ratings)) {
+        const total = totals.get(pub) ?? { n: 0, sum: 0 };
+        total.n++;
+        total.sum += value;
+        totals.set(pub, total);
+      }
+    }
+    return totals;
+  }, [view.items, compact]);
+  const row = (m: MemberView, isOn: boolean) => {
+    const status = m.pub === me?.pub ? watching : presence?.[m.pub]?.w;
+    const isLive = isOn && (m.pub === me?.pub ? !!streamSid : !!presence?.[m.pub]?.live);
+    const vSid = m.pub === me?.pub ? viewingSid : presence?.[m.pub]?.v;
+    const watchingWho = isOn && vSid ? members.find((x) => (x.pub === me?.pub ? streamSid : presence?.[x.pub]?.live?.sid) === vSid) : undefined;
+    const st = ratings.get(m.pub);
+    const watchable = isLive && m.pub !== me?.pub;
+    const inner = (
+      <>
+        <Avatar name={m.name} color={m.color} size={compact ? 32 : 40} online={isOn} />
+        <div class="person-text">
+          <b style={{ "--mc": colorOf(m.color) }}>
+            {m.name}
+            {m.pub === me?.pub && <span class="pill pill--you">you</span>}
+            {isLive && <LivePill small />}
+          </b>
+          <small>{isLive ? (watchable ? "Tap to watch stream" : "Sharing your screen") : watchingWho ? `Watching ${watchingWho.name}'s stream` : isOn && status ? `Watching ${status}` : compact ? (isOn ? "Online" : "Offline") : st ? `${st.n} rated · gives ${(st.sum / st.n).toFixed(1)} on average` : "0 rated"}</small>
+        </div>
+      </>
+    );
+    if (watchable) {
+      return (
+        <button
+          key={m.pub}
+          class="person person--live"
+          onClick={() => {
+            sfx.tap();
+            go(tag, "live");
+            watch(tag, m.pub);
+          }}
+        >
+          {inner}
+        </button>
+      );
+    }
+    return (
+      <div key={m.pub} class={cx("person", !isOn && "is-off")}>
+        {inner}
+      </div>
+    );
+  };
+  return (
+    <>
+      {!compact && (
+        <button class="invite-banner" onClick={() => openModal({ type: "invite" })}>
+          <UserPlus size={22} />
+          <span>
+            <b>Invite friends</b>
+            <small>Anyone with the link can join and rate. No accounts.</small>
+          </span>
+        </button>
+      )}
+      <div class="side-cat">Online — {online.length}</div>
+      {online.map((m) => row(m, true))}
+      {offline.length > 0 && <div class="side-cat">Offline — {offline.length}</div>}
+      {offline.map((m) => row(m, false))}
+    </>
   );
 }

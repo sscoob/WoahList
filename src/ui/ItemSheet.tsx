@@ -87,9 +87,8 @@ export function ItemSheet({ id }: { id: string }) {
   }
 
   const myRating = item.ratings[me.pub] ?? null;
-  const members = view.members.filter((m) => !m.left || item.ratings[m.pub] !== undefined);
-  const others = members
-    .filter((m) => m.pub !== me.pub)
+  const others = view.members
+    .filter((m) => m.pub !== me.pub && (!m.left || item.ratings[m.pub] !== undefined))
     .sort((a, b) => (item.ratings[b.pub] ?? -99) - (item.ratings[a.pub] ?? -99));
   const adder = view.memberMap.get(item.by);
   const mover = view.memberMap.get(item.statusBy);
@@ -590,6 +589,7 @@ function ProgressBox({
 
 function TakeInput({ initial, placeholder = "Your hot take (optional)", onSave }: { initial: string; placeholder?: string; onSave: (t: string) => void }) {
   const [text, setText] = useState(initial);
+  const input = useRef<HTMLInputElement>(null);
   const saved = useRef(initial);
   const textRef = useRef(text);
   const onSaveRef = useRef(onSave);
@@ -597,7 +597,7 @@ function TakeInput({ initial, placeholder = "Your hot take (optional)", onSave }
   onSaveRef.current = onSave;
 
   useEffect(() => {
-    if (document.activeElement?.classList.contains("take-input")) return;
+    if (document.activeElement === input.current) return;
     setText(initial);
     saved.current = initial;
   }, [initial]);
@@ -615,6 +615,8 @@ function TakeInput({ initial, placeholder = "Your hot take (optional)", onSave }
   return (
     <div class="take">
       <input
+        ref={input}
+        aria-label={placeholder}
         class="take-input"
         value={text}
         maxLength={280}
@@ -712,9 +714,9 @@ function EditForm({ initial, onDone }: { initial: { title: string; url?: string;
         <span>{isReading(cat) ? "Link (where to read)" : "Link (where to watch)"}</span>
         <input value={url} placeholder="https://…" onInput={(e) => setUrl((e.target as HTMLInputElement).value)} />
       </label>
-      <div class="chips" role="radiogroup" aria-label="Type">
+      <div class="chips" role="radiogroup" aria-label="Type" onKeyDown={navigateChoices}>
         {CATS.map((k) => (
-          <button type="button" role="radio" aria-checked={cat === k} key={k} class={cx("chip", cat === k && "is-on")} onClick={() => setCat(k)}>
+          <button type="button" role="radio" aria-checked={cat === k} tabIndex={cat === k ? 0 : -1} key={k} class={cx("chip", cat === k && "is-on")} onClick={() => setCat(k)}>
             {CAT_LABEL[k]}
           </button>
         ))}

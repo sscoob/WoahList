@@ -1,3 +1,4 @@
+import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Check, Copy, Download, Keyboard, KeyRound, Monitor, Moon, Share, Smartphone, Sun, Upload } from "lucide-preact";
 import { app, closeModal, toast, useApp, type Modal } from "../core/store";
@@ -48,7 +49,7 @@ function modalKey(m: Modal): string {
   }
 }
 
-export function ModalHost() {
+export function ModalHost({ children }: { children: ComponentChildren }) {
   const modal = useApp((s) => s.modal);
   const [shown, setShown] = useState<Modal | null>(modal);
   const [closing, setClosing] = useState(false);
@@ -172,6 +173,7 @@ export function ModalHost() {
         onTouchCancel={() => { swipeRef.current = null; setDragY(0); }}
       >
         <div class="sheet-handle" aria-hidden="true" />
+        {shown.type === "item" && children}
         <div class="modal-inner" key={modalKey(shown)}>
           {renderModal(shown)}
         </div>

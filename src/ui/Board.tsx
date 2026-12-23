@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { ArrowUp, ArrowUpDown, BookOpen, Check, ChevronDown, CircleCheck, CircleDashed, CirclePlay, Compass, Dices, ExternalLink, ListOrdered, MapPin, Plus, Sparkles } from "lucide-preact";
-import { app, channelFor, openModal, toast, useApp } from "../core/store";
-import { getRoom, moveInNext, reorderNext, setProgress, setStatus, toggleVote } from "../core/engine";
-import { BUCKET_CATS, BUCKET_CAT_LABEL, CATS, CAT_LABEL, SHELF_STATUS_INFO, STATUSES, shelfOf, type BucketCat, type Shelf, bumpProgress, catOf, colorOf, type Cat, type Status } from "../core/model";
+import { ArrowUp, ArrowUpDown, BookOpen, Check, ChevronDown, CircleCheck, CircleDashed, CirclePlay, Compass, Dices, ExternalLink, LayoutGrid, List, ListOrdered, MapPin, Plus, Sparkles } from "lucide-preact";
+import { app, channelFor, dismissToast, openModal, toast, useApp, type Channel } from "../core/store";
+import { getRoom, moveInNext, reorderNext, setProgress, setStatus, toggleVote, updateSettings } from "../core/engine";
+import { BUCKET_CATS, BUCKET_CAT_LABEL, CATS, CAT_LABEL, SHELF_LABEL, SHELF_STATUS_INFO, STATUSES, shelfOf, type BucketCat, type Shelf, bumpProgress, catOf, colorOf, type Cat, type Status } from "../core/model";
+import { boardMatches, pickIndex } from "../core/board";
 import { shelfItems, type Item, type RoomView } from "../core/crdt";
 import { sfx } from "../core/sfx";
 import { BucketIcon, Empty, KindIcon, Poster, RatingChip, centerOf, confetti, cx, reduceMotion, tip, useFlip } from "./common";
@@ -60,11 +61,22 @@ export function moveItem(tag: string, item: Item, st: Status, from?: Element | n
   } else sfx.pop();
 }
 
-export function Board({ tag, view, shelf, status, filter, clearFilter }: { tag: string; view: RoomView; shelf: Shelf; status: Status; filter: string; clearFilter: () => void }) {
+export function Board({ tag, view, shelf, status, filter, clearFilter, onJump }: {
+  tag: string; view: RoomView; shelf: Shelf; status: Status; filter: string;
+  clearFilter: () => void; onJump: (channel: Channel) => void;
+}) {
   const me = useApp((s) => s.me?.pub ?? "");
   const Entry = shelf === "bucket" ? BucketCard : Card;
   const isBucket = shelf === "bucket";
+  const compact = useApp((s) => !isBucket && s.settings.layout === "list");
   const items = shelfItems(view, shelf)[status];
+  const unrated = useMemo(() => status === "done" && items.length >= 2
+    ? items.reduce((n, item) => item.ratings[me] === undefined ? n + 1 : n, 0) : 0, [items, status, me]);
+  const [onlyUnrated, setOnlyUnrated] = useState(false);
+  const needsRating = onlyUnrated && unrated > 0;
+  useEffect(() => {
+    if (!unrated) setOnlyUnrated(false);
+  }, [unrated]);
   const info = SHELF_STATUS_INFO[shelf][status];
   const tags = useMemo(() => [...new Set(items.flatMap((i) => i.tags))].sort(), [items]);
   const [mood, setMood] = useState("");
@@ -74,13 +86,14 @@ export function Board({ tag, view, shelf, status, filter, clearFilter }: { tag: 
   const [kind, setKind] = useState<Cat | "all">("all");
   const [bcat, setBcat] = useState<BucketCat | "all">("all");
   const [sort, setSort] = useState<SortKey>("default");
-  const [spotId, setSpotId] = useState<string | null>(null);
+  const lastPick = useRef<string | null>(null);
+  const pickToast = useRef<number | null>(null);
   const [picking, setPicking] = useState(false);
   const pickTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const gridRef = useRef<HTMLDivElement>(null);
   const [dragId, setDragId] = useState<string | null>(null);
   const [dropAt, setDropAt] = useState<string | null | undefined>(undefined);
-  const synced = useApp((s) => s.synced[tag]);
+  const synced = useApp((s) => !view.items.length && s.synced[tag]);
 
   const bucketStats = useMemo(() => {
     if (!isBucket) return null;
@@ -118,18 +131,15 @@ export function Board({ tag, view, shelf, status, filter, clearFilter }: { tag: 
   }, []);
 
   const f = filter.trim().toLowerCase();
+  const matches = useMemo(() => boardMatches(view, shelf, status, f), [view, shelf, status, f]);
   const shown = useMemo(() => {
-    let list = items;
-    if (!isBucket && kind !== "all") list = list.filter((i) => catOf(i) === kind);
-    if (isBucket && bcat !== "all") list = list.filter((i) => i.bcat === bcat);
-    if (mood) list = list.filter((i) => i.tags.includes(mood));
-    const query = f.replace(/\s+/g, "-");
-    if (f) list = list.filter((i) =>
-      i.title.toLowerCase().includes(f) ||
-      (i.sub && i.sub.toLowerCase().includes(f)) ||
-      (i.bcat && BUCKET_CAT_LABEL[i.bcat].toLowerCase().includes(f)) ||
-      i.tags.some((t) => t.includes(query)),
-    );
+    const list = needsRating || mood || kind !== "all" || bcat !== "all"
+      ? matches.items.filter((i) =>
+          (!needsRating || i.ratings[me] === undefined) &&
+          (!mood || i.tags.includes(mood)) &&
+          (kind === "all" || catOf(i) === kind) &&
+          (bcat === "all" || i.bcat === bcat))
+      : matches.items;
     if (sort === "default") return list;
     const copy = [...list];
     // Stable sort preserves the original queue or recent order for ties.
@@ -138,50 +148,63 @@ export function Board({ tag, view, shelf, status, filter, clearFilter }: { tag: 
     else if (sort === "year") copy.sort((a, b) => (b.year ?? -1) - (a.year ?? -1) || a.title.localeCompare(b.title));
     else if (sort === "az") copy.sort((a, b) => a.title.localeCompare(b.title));
     return copy;
-  }, [items, isBucket, kind, bcat, mood, f, sort]);
+  }, [matches, needsRating, me, kind, bcat, mood, sort]);
 
   const order = useMemo(() => shown.map((i) => i.id).join(","), [shown]);
-  useFlip(gridRef, order);
+  useFlip(gridRef, compact ? "list:" + order : order);
   // A random pick should never open an item that has since been filtered out.
   const currentOrder = useRef(order);
   currentOrder.current = order;
+  useEffect(() => () => {
+    if (pickToast.current !== null) dismissToast(pickToast.current);
+    pickToast.current = null;
+  }, [order]);
 
-  const pickRandom = () => {
+  const pickRandom = (again = false) => {
     if (picking || shown.length < 2) return;
     for (const t of pickTimers.current) clearTimeout(t);
     pickTimers.current = [];
-    const winner = shown[Math.floor(Math.random() * shown.length)];
-    if (reduceMotion()) {
+    const previous = shown.findIndex((i) => i.id === lastPick.current);
+    const index = pickIndex(shown.length, previous, Math.random());
+    const winner = shown[index];
+    const reveal = () => {
+      const state = app.get();
+      if (currentOrder.current !== order || state.active !== tag || state.channel !== channelFor(shelf, status)) return;
+      if (state.modal && !(again && state.modal.type === "item" && state.modal.id === lastPick.current)) return;
+      const current = getRoom(tag)?.byId.get(winner.id);
+      if (!current || shelfOf(current) !== shelf || current.status.st !== status) return;
+      lastPick.current = winner.id;
       sfx.success();
       openModal({ type: "item", id: winner.id });
-      toast(`Random pick: ${winner.title}`, { kind: "ok" });
-      return;
-    }
+      if (pickToast.current !== null) dismissToast(pickToast.current);
+      pickToast.current = toast(`Random pick: ${current.title}`, {
+        kind: "ok", forItem: winner.id, ms: 8000, action: { label: "Spin again", run: () => pickRandom(true) },
+      });
+    };
+    if (again || reduceMotion()) return reveal();
     setPicking(true);
+    // Highlight only the two changing cards instead of redrawing the board on every tick.
+    let spot: Element | undefined;
     const steps = 6;
     for (let s = 0; s < steps; s++) {
       const t = setTimeout(() => {
-        const candidate = s === steps - 1 ? winner : shown[Math.floor(Math.random() * shown.length)];
-        setSpotId(candidate.id);
+        if (currentOrder.current !== order) return;
+        spot?.classList.remove("is-spot");
+        spot = gridRef.current?.children[s === steps - 1 ? index : Math.floor(Math.random() * shown.length)];
+        spot?.classList.add("is-spot");
         sfx.tick(s * 2 - 2);
       }, s * 75);
       pickTimers.current.push(t);
     }
     const end = setTimeout(() => {
       setPicking(false);
-      setSpotId(null);
-      const state = app.get();
-      if (currentOrder.current !== order || state.modal || state.active !== tag || state.channel !== channelFor(shelf, status)) return;
-      const current = getRoom(tag)?.byId.get(winner.id);
-      if (!current || shelfOf(current) !== shelf || current.status.st !== status) return;
-      sfx.success();
-      openModal({ type: "item", id: winner.id });
-      toast(`Random pick: ${current.title}`, { kind: "ok" });
+      spot?.classList.remove("is-spot");
+      reveal();
     }, steps * 75 + 140);
     pickTimers.current.push(end);
   };
 
-  if (!items.length) {
+  if (!items.length && !f) {
     if (!synced && !view.items.length)
       return (
         <div class="grid">
@@ -205,10 +228,10 @@ export function Board({ tag, view, shelf, status, filter, clearFilter }: { tag: 
     );
   }
 
-  const filtered = !!f || !!mood || kind !== "all" || bcat !== "all";
+  const filtered = !!f || !!mood || needsRating || kind !== "all" || bcat !== "all";
   const canDrag = status === "next" && !filtered && sort === "default";
   const canPick = (status === "next" || status === "backlog") && shown.length >= 2;
-  const showTools = items.length >= 2;
+  const showTools = items.length >= 2 || (!isBucket && items.length > 0);
 
   const commitDrop = () => {
     if (dragId && dropAt !== undefined && dropAt !== dragId) {
@@ -222,6 +245,19 @@ export function Board({ tag, view, shelf, status, filter, clearFilter }: { tag: 
   return (
     <>
       {bucketStats && bucketStats.total > 0 && <BucketMeter stats={bucketStats} />}
+      {matches.others.length > 0 && (
+        <div class="chips board-also" role="group" aria-label="Matches in other tabs">
+          <span>Also in:</span>
+          {matches.others.map((match) => {
+            const target = channelFor(match.shelf, match.status);
+            return (
+              <button key={target} class="chip" onClick={() => { sfx.tap(); onJump(target); }}>
+                {SHELF_LABEL[match.shelf]} · {SHELF_STATUS_INFO[match.shelf][match.status].label} ({match.count})
+              </button>
+            );
+          })}
+        </div>
+      )}
       {showTools && (
         <div class="board-tools">
           {!isBucket && kinds.length >= 2 && (
@@ -281,8 +317,14 @@ export function Board({ tag, view, shelf, status, filter, clearFilter }: { tag: 
             </div>
           )}
           <div class="board-right">
+            {unrated > 0 && (
+              <button class={cx("chip", needsRating && "is-on")} aria-pressed={needsRating}
+                onClick={() => { sfx.tap(); setOnlyUnrated(!needsRating); }}>
+                Unrated ({unrated})
+              </button>
+            )}
             {canPick && (
-              <button class="chip chip--pick" disabled={picking} onClick={pickRandom} {...tip(isBucket ? "Pick a random goal to do" : `Pick a random title to ${shelf}`)}>
+              <button class="chip chip--pick" disabled={picking} onClick={() => pickRandom()} {...tip(isBucket ? "Pick a random goal to do" : `Pick a random title to ${shelf}`)}>
                 <Dices size={14} class={cx(picking && "spin")} />
                 Pick one
               </button>
@@ -306,6 +348,12 @@ export function Board({ tag, view, shelf, status, filter, clearFilter }: { tag: 
               </select>
               <ChevronDown size={13} class="sort-chev" />
             </label>
+            {!isBucket && (
+              <button class="chip board-layout" {...tip(compact ? "Switch to grid view" : "Switch to list view")}
+                onClick={() => { sfx.tap(); updateSettings({ layout: compact ? "grid" : "list" }); }}>
+                {compact ? <LayoutGrid size={16} /> : <List size={17} />}
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -325,6 +373,7 @@ export function Board({ tag, view, shelf, status, filter, clearFilter }: { tag: 
             setKind("all");
             setBcat("all");
             setMood("");
+            setOnlyUnrated(false);
             setSort("default");
             clearFilter();
           }}>Reset all</button>
@@ -334,7 +383,7 @@ export function Board({ tag, view, shelf, status, filter, clearFilter }: { tag: 
         <Empty title="No matches" text={f ? `Nothing here matches “${filter}”.` : isBucket ? "Try another category or tag." : "Try another type or tag."} />
       ) : (
         <div
-          class={isBucket ? "bucket-list" : "grid"}
+          class={isBucket ? "bucket-list" : compact ? "compact-list" : "grid"}
           onKeyDown={(e) => {
             if (!canDrag || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
             if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
@@ -369,7 +418,7 @@ export function Board({ tag, view, shelf, status, filter, clearFilter }: { tag: 
               rank={canDrag ? i + 1 : undefined}
               draggable={canDrag}
               dragging={dragId === item.id}
-              spotlight={spotId === item.id}
+              compact={compact}
               dropBefore={canDrag && dragId !== null && dropAt === item.id && dragId !== item.id}
               dropAfter={canDrag && dragId !== null && dropAt === null && i === shown.length - 1 && dragId !== item.id}
               onDragStart={() => setDragId(item.id)}
@@ -413,7 +462,7 @@ interface CardProps {
   rank?: number;
   draggable: boolean;
   dragging: boolean;
-  spotlight: boolean;
+  compact: boolean;
   dropBefore: boolean;
   dropAfter: boolean;
   onDragStart: () => void;
@@ -438,7 +487,7 @@ function BucketCard(props: CardProps) {
     <div
       ref={ref}
       data-flip={item.id}
-      class={cx("bcard", isDone && "is-done", props.dragging && "is-dragging", props.dropBefore && "is-drop", props.dropAfter && "is-drop-after", props.spotlight && "is-spot")}
+      class={cx("bcard", isDone && "is-done", props.dragging && "is-dragging", props.dropBefore && "is-drop", props.dropAfter && "is-drop-after")}
       style={{ "--i": Math.min(props.index, 14) }}
       draggable={props.draggable}
       onDragStart={(e) => {
@@ -566,18 +615,26 @@ function BucketCard(props: CardProps) {
 }
 
 function Card(props: CardProps) {
-  const { item, tag, view, me } = props;
+  const { item, tag, view, me, compact } = props;
   const mine = item.ratings[me];
   const raters = Object.keys(item.ratings);
   const count = raters.length;
   const ref = useRef<HTMLDivElement>(null);
   const moving = useRef(false);
+  const cat = catOf(item);
+  const meta = (
+    <div class="card-meta">
+      <KindIcon kind={cat} size={12} />
+      <span>{[item.year, CAT_LABEL[cat]].filter(Boolean).join(" · ")}</span>
+    </div>
+  );
+  const score = item.avg !== null && <RatingChip value={item.avg} count={count} size="sm" />;
 
   return (
     <div
       ref={ref}
       data-flip={item.id}
-      class={cx("card", count > 0 && "card--rated", props.dragging && "is-dragging", props.dropBefore && "is-drop", props.dropAfter && "is-drop-after", props.spotlight && "is-spot")}
+      class={cx("card", count > 0 && "card--rated", props.dragging && "is-dragging", props.dropBefore && "is-drop", props.dropAfter && "is-drop-after")}
       style={{ "--i": Math.min(props.index, 14) }}
       draggable={props.draggable}
       onDragStart={(e) => {
@@ -589,7 +646,7 @@ function Card(props: CardProps) {
         if (!props.draggable) return;
         e.preventDefault();
         const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-        props.onDragOver(e.clientX < r.left + r.width / 2);
+        props.onDragOver(props.compact ? e.clientY < r.top + r.height / 2 : e.clientX < r.left + r.width / 2);
       }}
       onDrop={(e) => {
         if (!props.draggable) return;
@@ -610,12 +667,8 @@ function Card(props: CardProps) {
         <div class="card-poster">
           <Poster src={item.poster} title={item.title} kind={catOf(item)} />
           {props.rank !== undefined && <span class="card-rank">{props.rank}</span>}
-          {item.avg !== null && (
-            <span class="card-score">
-              <RatingChip value={item.avg} count={count} size="sm" />
-            </span>
-          )}
-          {count > 0 && (
+          {!compact && score && <span class="card-score">{score}</span>}
+          {!compact && count > 0 && (
             <span class="card-raters">
               {raters.slice(0, 4).map((p) => {
                 const m = view.memberMap.get(p);
@@ -623,9 +676,10 @@ function Card(props: CardProps) {
               })}
             </span>
           )}
-          {mine !== undefined && <span class="card-mine" title="Your rating">You {mine}</span>}
+          {!compact && mine !== undefined && <span class="card-mine" title="Your rating">You {mine}</span>}
         </div>
         <div class="card-title">{item.title}</div>
+        {compact && meta}
         {item.tags.length > 0 && (
           <div class="card-tags">
             {[...item.tags].sort((a, b) => a.length - b.length).slice(0, 2).map((t) => <span key={t}>{t}</span>)}
@@ -634,10 +688,7 @@ function Card(props: CardProps) {
         )}
       </button>
       <div class="card-details">
-        <div class="card-meta">
-          <KindIcon kind={catOf(item)} size={12} />
-          <span>{[item.year, CAT_LABEL[catOf(item)]].filter(Boolean).join(" · ")}</span>
-        </div>
+        {compact ? score : meta}
         <VoteButton tag={tag} item={item} view={view} me={me} />
       </div>
       {(item.progress?.at || item.status.st === "watching") && (

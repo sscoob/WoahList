@@ -93,8 +93,13 @@ export function Sidebar() {
 
   if (!tag) return <aside class="sidebar sidebar--empty" />;
 
-  const members = (view?.members ?? []).filter((m) => !m.left);
-  const onlineCount = members.filter((m) => m.pub === me?.pub || isOnline(presence?.[m.pub], tick)).length;
+  let memberCount = 0;
+  let onlineCount = 0;
+  for (const m of view?.members ?? []) {
+    if (m.left) continue;
+    memberCount++;
+    if (m.pub === me?.pub || isOnline(presence?.[m.pub], tick)) onlineCount++;
+  }
   const meta = view?.meta;
   const titles = view?.items.length ?? 0;
   const unreadActivity = channel === "activity" ? 0 : unreadCount(view, lastRead, me?.pub ?? "");
@@ -129,7 +134,7 @@ export function Sidebar() {
           <ChevronDown size={18} class="side-chev" />
         </button>
         <div class="side-sub">
-          {members.length} {members.length === 1 ? "person" : "people"} · {titles} {titles === 1 ? "item" : "items"}
+          {memberCount} {memberCount === 1 ? "person" : "people"} · {titles} {titles === 1 ? "item" : "items"}
         </div>
         {menu && <ListMenu onClose={() => setMenu(false)} />}
       </div>

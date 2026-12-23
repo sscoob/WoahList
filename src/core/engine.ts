@@ -1252,8 +1252,8 @@ export function updateSettings(patch: Partial<Settings>) {
 
 export function markRead(tag: string) {
   const v = rooms.get(tag)?.view;
-  if (!v) return;
-  app.set((s) => (s.lastRead[tag] ?? 0) >= v.maxT ? {} : { lastRead: { ...s.lastRead, [tag]: v.maxT } });
+  if (!v || (app.get().lastRead[tag] ?? 0) >= v.maxT) return;
+  app.set((s) => ({ lastRead: { ...s.lastRead, [tag]: v.maxT } }));
   save(LS.read, app.get().lastRead);
 }
 

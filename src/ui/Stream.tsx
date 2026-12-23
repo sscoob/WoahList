@@ -46,7 +46,7 @@ import {
   type Stats,
   type StreamMsg,
 } from "../core/stream";
-import { Avatar, DlgHead, Empty, cx, tip } from "./common";
+import { Avatar, DlgHead, Empty, cx, tip, useNow } from "./common";
 
 // ---------- helpers ----------
 export interface LiveEntry {
@@ -60,25 +60,26 @@ export interface LiveEntry {
   viewers: string[];
 }
 
-/** Everyone streaming in this list right now (not me), with who's watching each. */
-export function useLives(tag: string | null): LiveEntry[] {
+/** Navigation only needs hosts. The stage also shows who's watching. */
+export function useLives(tag: string | null, includeViewers = false): LiveEntry[] {
   const presence = useApp((s) => (tag ? s.presence[tag] : undefined));
   const view = useApp((s) => (tag ? s.views[tag] : undefined));
   const me = useApp((s) => s.me?.pub);
-  const watching = useApp((s) => s.viewing && s.viewing.phase !== "ended" && s.viewing.phase !== "failed" && s.viewing.tag === tag ? s.viewing.sid : null);
-  const tick = useApp((s) => s.tick);
+  const watching = useApp((s) => includeViewers && s.viewing && s.viewing.phase !== "ended" && s.viewing.phase !== "failed" && s.viewing.tag === tag ? s.viewing.sid : null);
+  const tick = useApp((s) => presence ? s.tick : 0);
   return useMemo(() => {
     if (!presence || !view) return [];
     const now = Math.max(tick, Date.now());
     const viewersByStream = new Map<string, string[]>();
-    for (const [pub, p] of Object.entries(presence)) {
+    const entries = Object.entries(presence);
+    if (includeViewers) for (const [pub, p] of entries) {
       if (!p.v || !isOnline(p, now)) continue;
       const viewers = viewersByStream.get(p.v) ?? [];
       viewers.push(pub);
       viewersByStream.set(p.v, viewers);
     }
     const out: LiveEntry[] = [];
-    for (const [pub, p] of Object.entries(presence)) {
+    for (const [pub, p] of entries) {
       if (!p.live || pub === me || !isOnline(p, now)) continue;
       const m = view.memberMap.get(pub);
       const viewers = (viewersByStream.get(p.live.sid) ?? []).filter((v) => v !== pub && v !== me);
@@ -86,7 +87,7 @@ export function useLives(tag: string | null): LiveEntry[] {
       out.push({ pub, name: m?.name ?? "Someone", color: m?.color ?? 0, sid: p.live.sid, res: p.live.res, fps: p.live.fps, since: p.live.since, viewers });
     }
     return out.sort((a, b) => a.since - b.since);
-  }, [presence, view, me, watching, tick]);
+  }, [presence, view, me, watching, tick, includeViewers]);
 }
 
 function elapsed(since: number, now: number) {
@@ -97,13 +98,8 @@ function elapsed(since: number, now: number) {
   return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
 }
 
-function useClock(ms = 1000) {
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), ms);
-    return () => clearInterval(t);
-  }, [ms]);
-  return now;
+function Elapsed({ since }: { since: number }) {
+  return <>{elapsed(since, useNow(1000))}</>;
 }
 
 function useStats(get: () => Promise<Stats | null>, on: boolean) {
@@ -301,8 +297,7 @@ export function StreamStage({ tag, view }: { tag: string; view: RoomView }) {
   const viewer = viewing?.tag === tag;
   const streamChat = useMemo(() => messages.filter((m) => m.viewer === viewer), [messages, viewer]);
   const me = useApp((s) => s.me?.pub);
-  const lives = useLives(tag);
-  const now = useClock(1000);
+  const lives = useLives(viewer ? null : tag, true);
   const [chatOpen, setChatOpen] = useState(false);
   const [unread, setUnread] = useState(0);
   const lastSeenId = useRef<string | null>(null);
@@ -370,7 +365,7 @@ export function StreamStage({ tag, view }: { tag: string; view: RoomView }) {
                   <span>
                     <b>{l.name}'s screen</b>
                     <small>
-                      {elapsed(l.since, now)}
+                      <Elapsed since={l.since} />
                       {l.viewers.length > 0 && ` · ${l.viewers.length} watching`}
                     </small>
                   </span>
@@ -386,7 +381,7 @@ export function StreamStage({ tag, view }: { tag: string; view: RoomView }) {
       {!mine && lives.length === 0 && (
         <Empty
           title="Nobody's live"
-          text={canStream() ? "Share your screen with the list in up to 4K at 60 fps. Free, no Nitro." : "When a friend shares their screen, it shows up here. Going live needs a computer."}
+          text={canStream() ? "Share a tab, a window or your whole screen with friends." : "When a friend shares their screen, it shows up here. Going live needs a computer."}
           face="happy"
         >
           {canStream() && <GoLiveButton />}
@@ -425,13 +420,17 @@ export function GoLiveButton({ ghost }: { ghost?: boolean }) {
 // ---------- my own stream ----------
 function MyStream({ view, chatOpen, unread, onToggleChat }: { view: RoomView; chatOpen: boolean; unread: number; onToggleChat: () => void }) {
   const stream = useApp((s) => s.stream)!;
-  const now = useClock(1000);
   const stats = useStats(streamerStats, stream.viewers.length > 0);
   const [box, setBox] = useState<{ w: number; h: number } | null>(null);
   useEffect(() => {
-    const s = localMedia()?.getVideoTracks()[0]?.getSettings();
-    if (s?.width && s.height) setBox({ w: s.width, h: s.height });
-  }, [stream.opts, stream.label, now - (now % 5000)]);
+    const measure = () => {
+      const { width: w, height: h } = localMedia()?.getVideoTracks()[0]?.getSettings() ?? {};
+      if (w && h) setBox((old) => old?.w === w && old.h === h ? old : { w, h });
+    };
+    measure();
+    const timer = setInterval(measure, 5000);
+    return () => clearInterval(timer);
+  }, [stream.opts, stream.label]);
   const viewers = stream.viewers.map((p) => view.memberMap.get(p) ?? { pub: p, name: "Someone", color: 0 });
   const o = stream.opts;
   const parts = statLine(stats, "out");
@@ -442,7 +441,7 @@ function MyStream({ view, chatOpen, unread, onToggleChat }: { view: RoomView; ch
           <StreamVideo src={localMedia()} muted />
           <StreamBursts />
           <span class="mystream-tag">
-            <LivePill /> {elapsed(stream.since, now)}
+            <LivePill /> <Elapsed since={stream.since} />
           </span>
         </div>
         <div class="mystream-bar">
@@ -661,7 +660,6 @@ function Player({ chatOpen, unread, onToggleChat }: { chatOpen: boolean; unread:
   const [full, setFull] = useState(false);
   const [showStats, setShowStats] = useState(false);
   const [blocked, setBlocked] = useState(false);
-  const now = useClock(1000);
   const stats = useStats(viewerStats, showStats && viewing?.phase === "live");
   const idleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
@@ -744,7 +742,7 @@ function Player({ chatOpen, unread, onToggleChat }: { chatOpen: boolean; unread:
       <StreamBursts viewer />
 
       {phase !== "live" && (
-        <div class="player-state">
+        <div class="player-state" role="status">
           {phase === "connecting" || phase === "reconnecting" ? (
             <>
               <span class="player-ring" style={{ "--mc": colorOf(color) }}>
@@ -792,7 +790,7 @@ function Player({ chatOpen, unread, onToggleChat }: { chatOpen: boolean; unread:
           <b>{name}</b>
           <small>
             {live ? `${resLabel(live.res)} · ${live.fps} fps` : ""}
-            {live && ` · ${elapsed(live.since, now)}`}
+            {live && <> · <Elapsed since={live.since} /></>}
           </small>
         </span>
         {phase === "live" && <LivePill />}
@@ -838,7 +836,7 @@ function Player({ chatOpen, unread, onToggleChat }: { chatOpen: boolean; unread:
         </div>
         <ReactBar disabled={phase !== "live" || !viewing.chatReady} />
         <span class="pspacer" />
-        <button class={cx("pbtn", showStats && "is-on")} {...tip("Stream info")} onClick={() => setShowStats(!showStats)}>
+        <button class={cx("pbtn", showStats && "is-on")} aria-pressed={showStats} {...tip("Stream info")} onClick={() => setShowStats(!showStats)}>
           <Info size={20} />
         </button>
         {"pictureInPictureEnabled" in document && document.pictureInPictureEnabled && (

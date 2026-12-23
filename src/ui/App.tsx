@@ -1,5 +1,5 @@
 import { Component, type ComponentChildren } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Menu, PanelRight, Plus, ScreenShare, ScreenShareOff, Search, UserPlus, Sparkles, WifiOff, X } from "lucide-preact";
 import { app, channelFor, isBoardChannel, shelfOfChannel, statusOfChannel, TOGETHER, dismissToast, openModal, useApp, type Channel, type Toast } from "../core/store";
 import { cancelParty, go, togglePartyReady } from "../core/engine";
@@ -25,7 +25,7 @@ export function App() {
   return (
     <Guard>
       {boot === "loading" ? <div class="splash"><Logo size={72} track={false} /></div> : boot === "onboard" ? <Onboarding /> : <Shell />}
-      <ModalHost key={active ?? "home"} />
+      <ModalHost key={active ?? "home"}><Toasts inSheet /></ModalHost>
       <Toasts />
       <TooltipHost />
     </Guard>
@@ -71,14 +71,31 @@ function Shell() {
   const [filter, setFilter] = useState("");
   const [filterOpen, setFilterOpen] = useState(false);
   const filterRef = useRef<HTMLInputElement>(null);
+  const filterTarget = useRef<Channel | null>(null);
+  const content = useRef<HTMLDivElement>(null);
   const edgeSwipe = useRef<{ x: number; y: number; opening: boolean } | null>(null);
   useNotifySound();
 
-  useEffect(() => {
-    setFilter("");
-    setFilterOpen(false);
+  useLayoutEffect(() => {
+    if (filterTarget.current === channel) content.current?.focus({ preventScroll: true });
+    else {
+      setFilter("");
+      setFilterOpen(false);
+    }
+    filterTarget.current = null;
     clearTip();
   }, [channel, tag]);
+
+  useLayoutEffect(() => {
+    if (filter && content.current) content.current.scrollTop = 0;
+  }, [filter]);
+
+  // These panels subscribe to their own updates. Filter keystrokes only affect the board.
+  const nav = useMemo(() => <nav class="nav"><Rail /><Sidebar /></nav>, []);
+  const banners = useMemo(() => <Banners />, []);
+  const mini = useMemo(() => <MiniPlayer />, []);
+  const mobile = useMemo(() => tag && <MobileNav tag={tag} channel={channel} />, [tag, channel]);
+  const people = useMemo(() => tag && view && <People tag={tag} view={view} compact />, [tag, view]);
 
   // Keyboard shortcuts + paste-a-link anywhere.
   useEffect(() => {
@@ -96,6 +113,12 @@ function Shell() {
       }
       if (s.modal || !s.active) return;
       const typing = isTyping(e.target);
+      if (e.key === "Escape" && !typing && filterRef.current?.value) {
+        e.preventDefault();
+        setFilter("");
+        setFilterOpen(false);
+        return;
+      }
       const k = e.key.toLowerCase();
       const mod = e.ctrlKey || e.metaKey;
       if ((k === "k" && mod && !e.shiftKey && !e.altKey) || (e.key === "/" && !typing && !mod && !e.altKey)) {
@@ -237,10 +260,7 @@ function Shell() {
   return (
     <div class={cx("app", drawer && "drawer-open", membersOpen && "members-open")} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}
       onTouchCancel={() => { edgeSwipe.current = null; }}>
-      <nav class="nav">
-        <Rail />
-        <Sidebar />
-      </nav>
+      {nav}
       <div class="scrim" onClick={() => app.set({ drawer: false })} />
       <main class="main">
         <header class="top">
@@ -327,10 +347,15 @@ function Shell() {
             </button>
           </div>
         </header>
-        <Banners />
-        <div class="content" key={tag + channel}>
+        {banners}
+        <div class="content" key={tag + channel} ref={content} tabIndex={-1}>
           {isBoardChannel(channel) ? (
-            <Board key={tag + channel} tag={tag} view={view} shelf={shelf} status={status} filter={filter} clearFilter={() => { setFilter(""); setFilterOpen(false); }} />
+            <Board key={tag + channel} tag={tag} view={view} shelf={shelf} status={status} filter={filter}
+              clearFilter={() => { setFilter(""); setFilterOpen(false); }}
+              onJump={(target) => {
+                filterTarget.current = target;
+                go(tag, target);
+              }} />
           ) : channel === "live" ? (
             <StreamStage tag={tag} view={view} />
           ) : channel === "sites" ? (
@@ -341,7 +366,7 @@ function Shell() {
             <People tag={tag} view={view} />
           )}
         </div>
-        <MiniPlayer />
+        {mini}
         <button
           class={cx("fab only-mobile", channel === "live" && (watchingHere || streamingHere || !canStream()) && "is-hidden")}
           aria-label={primary.label}
@@ -352,11 +377,11 @@ function Shell() {
         >
           <P size={26} />
         </button>
-        <MobileNav tag={tag} channel={channel} />
+        {mobile}
       </main>
       {membersOpen && channel !== "people" && !(channel === "live" && watchingHere) && (
         <aside class="members only-wide">
-          <People tag={tag} view={view} compact />
+          {people}
         </aside>
       )}
     </div>
@@ -516,11 +541,13 @@ function useNotifySound() {
   }, [top, tag, synced]);
 }
 
-function Toasts() {
+function Toasts({ inSheet = false }: { inSheet?: boolean }) {
   const toasts = useApp((s) => s.toasts);
+  const itemId = useApp((s) => s.modal?.type === "item" ? s.modal.id : null);
+  const visible = toasts.filter((t) => inSheet ? t.forItem === itemId : t.forItem !== itemId);
   return (
-    <div class="toasts" aria-live="polite">
-      {toasts.map((t) => (
+    <div class={inSheet ? "sheet-toasts" : "toasts"} aria-live="polite">
+      {visible.map((t) => (
         <ToastItem key={t.id} t={t} />
       ))}
     </div>
@@ -543,7 +570,7 @@ function ToastItem({ t }: { t: Toast }) {
   }, [leaving]);
   return (
     <div
-      class={cx("toast", `toast--${t.kind ?? "info"}`, leaving && "is-leaving")}
+      class={cx("toast", `toast--${t.kind ?? "info"}`, t.forItem && "toast--pick", leaving && "is-leaving")}
       onFocusIn={() => setFocused(true)}
       onFocusOut={() => setFocused(false)}
       onPointerEnter={(e) => e.pointerType === "mouse" && setHover(true)}
