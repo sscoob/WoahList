@@ -14,7 +14,7 @@ let reloading = false;
 
 function busy() {
   const s = app.get();
-  return s.stream || s.viewing || s.modal || s.boot !== "ready";
+  return s.stream || s.viewing || s.voice || s.modal || s.boot !== "ready";
 }
 
 function reloadNow(automatic = false) {

@@ -8,8 +8,13 @@ import { app } from "./core/store";
 import { startUpdates } from "./core/update";
 import { initInstall } from "./ui/install";
 import "./core/stream";
+import "./core/voice";
+import "./core/boop";
+import "./styles/motion.css";
+import { initMascot } from "./core/mascot";
 
 initInstall();
+initMascot();
 render(<App />, document.getElementById("app")!);
 
 void boot().then(() => {

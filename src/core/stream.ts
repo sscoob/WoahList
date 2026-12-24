@@ -9,7 +9,8 @@ import { app, isOnline, toast, type StreamBurst, type StreamMsg, type StreamOpts
 import { go, onSignal, sendPresenceNow, sendSignal, SID_RE, updateSettings } from "./engine";
 import { hex, randomBytes } from "./crypto";
 import { sfx } from "./sfx";
-import { FRAME_RATES, RESOLUTIONS, resLabel, startKbpsFor, targetBitrate, tuneAnswer } from "./quality";
+import { addIce, cleanCands, closeLink, flushQueued, gathered, isSdp, newLink, type Link } from "./rtc";
+import { VIEW_SIZES, FRAME_RATES, RESOLUTIONS, resLabel, startKbpsFor, targetBitrate, tuneAnswer } from "./quality";
 
 export { FRAME_RATES, RESOLUTIONS, resLabel, targetBitrate };
 export type { StreamBurst, StreamMsg };
@@ -24,7 +25,8 @@ const BURST_TTL = 2400;
 
 export type ChatPacket =
   | { k: "chat"; text: string; id?: string; by?: string; name?: string; color?: number; t?: number }
-  | { k: "react"; emoji: StreamEmoji; id?: string; by?: string; x?: number; t?: number };
+  | { k: "react"; emoji: StreamEmoji; id?: string; by?: string; x?: number; t?: number }
+  | { k: "q"; h: number };
 
 function cleanChatText(raw: string): string {
   const trimmed = raw.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
@@ -70,6 +72,7 @@ export function parseChatPacket(raw: string): ChatPacket | null {
       ...(t !== undefined ? { t } : {}),
     };
   }
+  if (o.k === "q") return (VIEW_SIZES as readonly unknown[]).includes(o.h) ? { k: "q", h: o.h as number } : null;
   if (o.k === "react") {
     if (typeof o.emoji !== "string" || !EMOJI_SET.has(o.emoji)) return null;
     const x = typeof o.x === "number" && Number.isFinite(o.x) ? Math.max(8, Math.min(92, Math.round(o.x))) : undefined;
@@ -84,8 +87,6 @@ export function parseChatPacket(raw: string): ChatPacket | null {
   }
   return null;
 }
-
-const ICE: RTCIceServer[] = [{ urls: ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"] }];
 
 export const canStream = () =>
   typeof navigator !== "undefined" && !!navigator.mediaDevices?.getDisplayMedia && typeof RTCPeerConnection !== "undefined";
@@ -122,69 +123,6 @@ async function fitCapture(video: MediaStreamTrack, o: StreamOpts): Promise<strin
   // What viewers really get: a 4K preset on a 1440p screen is 1440p.
   const h = video.getSettings().height;
   return !h ? o.res : h >= 2000 ? "4K" : `${h}p`;
-}
-
-function gathered(pc: RTCPeerConnection, ms = 2500): Promise<void> {
-  return new Promise((resolve) => {
-    if (pc.iceGatheringState === "complete") return resolve();
-    const done = () => {
-      clearTimeout(timer);
-      pc.removeEventListener("icegatheringstatechange", on);
-      resolve();
-    };
-    const on = () => pc.iceGatheringState === "complete" && done();
-    const timer = setTimeout(done, ms);
-    pc.addEventListener("icegatheringstatechange", on);
-  });
-}
-
-// ---------- one peer connection + its late ICE candidates ----------
-interface Link {
-  pc: RTCPeerConnection;
-  sdpSent: boolean;
-  late: RTCIceCandidateInit[];
-  lateTimer?: ReturnType<typeof setTimeout>;
-  queued: RTCIceCandidateInit[];
-  settingRemote?: boolean;
-}
-
-function newLink(sendIce: (c: RTCIceCandidateInit[]) => void): Link {
-  const link: Link = { pc: new RTCPeerConnection({ iceServers: ICE }), sdpSent: false, late: [], queued: [] };
-  link.pc.addEventListener("icecandidate", (e) => {
-    // Candidates found before the offer/answer went out are already inside it.
-    if (!e.candidate || !link.sdpSent) return;
-    link.late.push(e.candidate.toJSON());
-    clearTimeout(link.lateTimer);
-    link.lateTimer = setTimeout(() => {
-      const c = link.late.splice(0);
-      if (c.length) sendIce(c);
-    }, 500);
-  });
-  return link;
-}
-
-function addIce(link: Link, cands: RTCIceCandidateInit[]) {
-  if (!link.pc.remoteDescription) return void link.queued.push(...cands);
-  for (const c of cands) link.pc.addIceCandidate(c).catch(() => {});
-}
-
-function flushQueued(link: Link) {
-  const q = link.queued.splice(0);
-  for (const c of q) link.pc.addIceCandidate(c).catch(() => {});
-}
-
-function closeLink(link: Link) {
-  clearTimeout(link.lateTimer);
-  try {
-    (link as Peer).dc?.close();
-  } catch {
-    /* already closed */
-  }
-  try {
-    link.pc.close();
-  } catch {
-    /* already closed */
-  }
 }
 
 // ---------- codec choice ----------
@@ -243,7 +181,9 @@ interface Peer extends Link {
   offer?: string;
   connected: boolean;
   dropTimer?: ReturnType<typeof setTimeout>;
-  dc?: RTCDataChannel;
+  /** Picture height this viewer asked for (0 = full). */
+  cap?: number;
+  tuning?: Promise<void>;
 }
 const peers = new Map<string, Peer>();
 let burstTimer: ReturnType<typeof setTimeout> | undefined;
@@ -320,7 +260,9 @@ export async function startStream(tag: string, opts: StreamOpts, signal?: AbortS
     m = await navigator.mediaDevices.getDisplayMedia({
       video: { frameRate: { ideal: opts.fps, max: opts.fps }, displaySurface: "monitor" } as MediaTrackConstraints,
       audio: opts.audio
-        ? ({ echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false } as MediaTrackConstraints)
+        ? ({ echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false,
+            // Keep voice chat out of the shared sound, so friends don't hear themselves twice.
+            restrictOwnAudio: true } as MediaTrackConstraints)
         : false,
       selfBrowserSurface: "exclude",
       surfaceSwitching: "include",
@@ -395,7 +337,7 @@ export async function changeQuality(patch: Partial<StreamOpts>) {
     app.set({ stream: { ...now, label } });
     for (const p of peers.values()) {
       if (app.get().stream?.opts !== opts) return;
-      await tune(p.pc, opts);
+      await tune(p, opts);
     }
     sendPresenceNow();
   };
@@ -403,9 +345,17 @@ export async function changeQuality(patch: Partial<StreamOpts>) {
   await qualityChange;
 }
 
-async function tune(pc: RTCPeerConnection, o: StreamOpts) {
+/** One change at a time per viewer: overlapping setParameters calls reject and leave the wrong quality on. */
+function tune(p: Peer, o: StreamOpts): Promise<void> {
+  p.tuning = (p.tuning ?? Promise.resolve()).then(() => applyTune(p, o)).catch(() => {});
+  return p.tuning;
+}
+
+async function applyTune(p0: Peer, o: StreamOpts) {
+  const { pc, cap } = p0;
   const trackH = media?.getVideoTracks()[0]?.getSettings().height ?? 1080;
-  const capH = RESOLUTIONS.find((r) => r.id === o.res)?.h || trackH;
+  const mine = RESOLUTIONS.find((r) => r.id === o.res)?.h || trackH;
+  const capH = cap ? Math.min(cap, mine) : mine;
   // If the capture didn't shrink to the chosen size, the encoder does it.
   const scale = trackH > capH ? trackH / capH : 1;
   const h = Math.min(trackH, capH);
@@ -451,7 +401,7 @@ async function onJoin(tag: string, from: string, sid: string, vid: string) {
   }
   if (peers.size >= MAX_VIEWERS) return void sendSignal(tag, { k: "full", sid, vid });
 
-  const p: Peer = Object.assign(newLink((c) => void sendSignal(tag, { k: "ice", sid, vid, c })), { vid, pub: from, connected: false });
+  const p: Peer = Object.assign(newLink(tag, (c) => void sendSignal(tag, { k: "ice", sid, vid, c })), { vid, pub: from, connected: false });
   peers.set(vid, p);
   const { pc } = p;
   pc.addEventListener("connectionstatechange", () => {
@@ -462,7 +412,7 @@ async function onJoin(tag: string, from: string, sid: string, vid: string) {
         p.connected = true;
         sfx.pop();
         setViewers();
-        void tune(pc, app.get().stream?.opts ?? st.opts);
+        void tune(p, app.get().stream?.opts ?? st.opts);
       }
     } else if (s === "failed" || s === "closed") dropPeer(p);
     else if (s === "disconnected") {
@@ -483,6 +433,11 @@ async function onJoin(tag: string, from: string, sid: string, vid: string) {
         if (!pkt) return;
         const cur = app.get().stream;
         if (!cur || cur.tag !== tag || cur.sid !== sid) return;
+        if (pkt.k === "q") {
+          p.cap = pkt.h;
+          void tune(p, cur.opts);
+          return;
+        }
         const member = app.get().views[cur.tag]?.memberMap.get(p.pub);
         if (pkt.k === "chat") {
           const msg: StreamMsg = {
@@ -513,7 +468,7 @@ async function onJoin(tag: string, from: string, sid: string, vid: string) {
       if (t.kind === "video") await preferCodec(tr);
     }
     await pc.setLocalDescription(await pc.createOffer());
-    await tune(pc, app.get().stream?.opts ?? st.opts);
+    await tune(p, app.get().stream?.opts ?? st.opts);
     await gathered(pc);
     if (peers.get(vid) !== p) return;
     p.offer = pc.localDescription!.sdp;
@@ -585,7 +540,7 @@ export function watch(tag: string, pub: string) {
   if (cur) leaveWatch(true);
   const vid = rid();
   const sid = live.sid;
-  const link = newLink((c) => void sendSignal(tag, { k: "ice", sid, vid, c }));
+  const link = newLink(tag, (c) => void sendSignal(tag, { k: "ice", sid, vid, c }));
   watchLink = link;
   remote = new MediaStream();
   const stream = remote;
@@ -598,10 +553,13 @@ export function watch(tag: string, pub: string) {
     if (watchLink !== link || e.channel.label !== "chat") return;
     const ch = e.channel;
     watchChat = ch;
-    if (ch.readyState === "open") setView({ chatReady: true });
-    ch.addEventListener("open", () => {
-      if (watchLink === link && watchChat === ch) setView({ chatReady: true });
-    });
+    const ready = () => {
+      if (watchLink !== link || watchChat !== ch) return;
+      setView({ chatReady: true });
+      if (app.get().settings.vq) askQuality(); // The streamer already starts everyone at full size.
+    };
+    if (ch.readyState === "open") ready();
+    ch.addEventListener("open", ready);
     ch.addEventListener("close", () => {
       if (watchChat === ch) setView({ chatReady: false });
     });
@@ -610,7 +568,7 @@ export function watch(tag: string, pub: string) {
       const pkt = parseChatPacket(ev.data);
       if (!pkt) return;
       const v = app.get().viewing;
-      if (!v || v.sid !== sid) return;
+      if (!v || v.sid !== sid || pkt.k === "q") return;
       const by = pkt.by ?? v.pub;
       const member = app.get().views[v.tag]?.memberMap.get(by);
       if (pkt.k === "chat") {
@@ -667,6 +625,22 @@ export function watch(tag: string, pub: string) {
       fail(link.pc.remoteDescription ? "Your networks couldn't reach each other directly." : "No answer from their computer.");
   }, 30_000);
   sendPresenceNow();
+}
+
+/** Tell the streamer which picture size I want. Older apps ignore it. */
+function askQuality() {
+  const h = app.get().settings.vq ?? 0;
+  if (watchChat?.readyState !== "open") return;
+  try {
+    watchChat.send(JSON.stringify({ k: "q", h }));
+  } catch {
+    /* channel closing */
+  }
+}
+
+export function setViewQuality(h: number) {
+  updateSettings({ vq: h });
+  askQuality();
 }
 
 function fail(why: string) {
@@ -741,35 +715,19 @@ async function onOffer(tag: string, from: string, sid: string, vid: string, sdp:
 // ======================================================================
 // Signals in
 // ======================================================================
-function cleanCands(raw: unknown): RTCIceCandidateInit[] {
-  if (!Array.isArray(raw)) return [];
-  const out: RTCIceCandidateInit[] = [];
-  for (const c of raw.slice(0, 40)) {
-    if (!c || typeof c !== "object" || typeof c.candidate !== "string" || c.candidate.length > 600) continue;
-    out.push({
-      candidate: c.candidate,
-      sdpMid: typeof c.sdpMid === "string" ? c.sdpMid.slice(0, 32) : null,
-      sdpMLineIndex: typeof c.sdpMLineIndex === "number" ? c.sdpMLineIndex : null,
-      usernameFragment: typeof c.usernameFragment === "string" ? c.usernameFragment.slice(0, 256) : null,
-    });
-  }
-  return out;
-}
-
 onSignal((tag, from, m) => {
   const { k, sid, vid, sdp } = m;
   if (typeof sid !== "string" || !SID_RE.test(sid) || typeof vid !== "string" || !SID_RE.test(vid)) return;
-  const okSdp = typeof sdp === "string" && sdp.length < 60_000 && sdp.startsWith("v=0");
   const st = app.get().stream;
   const v = app.get().viewing;
   switch (k) {
     case "join":
       return void onJoin(tag, from, sid, vid);
     case "answer":
-      if (okSdp) void onAnswer(tag, from, sid, vid, sdp as string);
+      if (isSdp(sdp)) void onAnswer(tag, from, sid, vid, sdp);
       return;
     case "offer":
-      if (okSdp) void onOffer(tag, from, sid, vid, sdp as string);
+      if (isSdp(sdp)) void onOffer(tag, from, sid, vid, sdp);
       return;
     case "ice": {
       const c = cleanCands(m.c);

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { ArrowRight, Keyboard, Moon, Plus, ScreenShare, Search, Sparkles, Sun, UserPlus, X } from "lucide-preact";
+import { ArrowRight, Keyboard, KeyRound, Moon, Plus, ScreenShare, Search, Sparkles, Sun, UserPlus, X } from "lucide-preact";
 import { channelFor, closeModal, openModal, TOGETHER, useApp, type Channel } from "../core/store";
 import { go, updateSettings } from "../core/engine";
 import { quickSearchItems } from "../core/board";
@@ -114,6 +114,17 @@ export function JumpDialog() {
     }
 
     const actions: { key: string; title: string; sub: string; keys: string; icon: typeof Plus; run: () => void }[] = [
+      {
+        key: "act:reset",
+        title: "Reset invite link",
+        sub: "Turn off the old link or remove someone",
+        keys: "reset invite link remove kick person friend",
+        icon: KeyRound,
+        run: () => {
+          sfx.open();
+          openModal({ type: "reset" });
+        },
+      },
       {
         key: "act:add",
         title: "Add a title or link",

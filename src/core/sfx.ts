@@ -109,6 +109,14 @@ export const sfx = {
       { f: 300, dur: 0.09, vol: 0.24, type: "square" },
       { f: 220, at: 0.1, dur: 0.14, vol: 0.2, type: "square" },
     ]),
+  /** Poking the mascot: a squeak that climbs while you keep going. */
+  boop: (n = 1) => {
+    const f = 420 * Math.pow(2, Math.min(n, 12) / 12);
+    play([
+      { f, to: f * 1.7, dur: 0.07, vol: 0.26, type: "sine", attack: 0.004 },
+      { f: f * 1.7, to: f * 1.2, at: 0.06, dur: 0.08, vol: 0.18, type: "sine" },
+    ]);
+  },
   /** Someone else changed something. */
   notify: () =>
     play([

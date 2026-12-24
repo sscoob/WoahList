@@ -1,5 +1,6 @@
 // Pure merge logic: validate what members publish, merge registers (newest wins), derive the view.
 import {
+  type Helper,
   type ItemBase,
   type Kind,
   type Member,
@@ -24,7 +25,7 @@ import {
 const KINDS: Kind[] = ["movie", "show", "anime", "video", "book", "game", "other"];
 const ID = "[a-z0-9]{4,24}";
 const PUB = "[0-9a-f]{64}";
-const KEY_RE = new RegExp(`^(?:meta|[isdlpt]:${ID}|[rnv]:${ID}:${PUB}|m:${PUB})$`);
+const KEY_RE = new RegExp(`^(?:meta|turn|[isdlpt]:${ID}|[rnv]:${ID}:${PUB}|m:${PUB})$`);
 const MAX_T = 1e13;
 
 const str = (v: unknown, max: number, min = 0): string | undefined => {
@@ -128,8 +129,22 @@ function cleanMember(v: unknown): Member | undefined {
   return m;
 }
 
+export function cleanHelper(v: unknown): Helper | null | undefined {
+  if (v === null) return null;
+  const o = obj(v);
+  const url = str(o?.url, 200, 1);
+  const user = str(o?.user, 300, 1);
+  const pass = str(o?.pass, 300, 1);
+  if (!url || !user || !pass || !/^turns?:[\w.-]+(:\d{1,5})?(\?transport=(udp|tcp))?$/i.test(url)) return undefined;
+  // A port no browser accepts would break every stream and call in the list.
+  const port = /:(\d+)(?:\?|$)/.exec(url)?.[1];
+  if (port && (+port < 1 || +port > 65535)) return undefined;
+  return { url, user, pass };
+}
+
 /** Validates one register value for its key. undefined = reject. */
 export function cleanValue(key: string, v: unknown): unknown {
+  if (key === "turn") return cleanHelper(v);
   switch (key[0]) {
     case "m":
       return key === "meta" ? cleanMeta(v) : cleanMember(v);
@@ -269,6 +284,7 @@ export interface RoomView {
   members: MemberView[];
   memberMap: Map<string, MemberView>;
   activity: Act[];
+  turn: Helper | null;
   maxT: number;
 }
 
@@ -295,6 +311,7 @@ export function deriveView(win: Map<string, Winner>): RoomView {
       meta = w;
       continue;
     }
+    if (key === "turn") continue;
     const [p, id, who] = key.split(":");
     switch (p) {
       case "i":
@@ -395,7 +412,7 @@ export function deriveView(win: Map<string, Winner>): RoomView {
     const title = titleOf(id);
     const base = bases.get(id)?.v as ItemBase | undefined;
     // The first status is written together with the add; don't repeat it.
-    if (base && title && (s.at !== base.at || w.by !== base.by))
+    if (base && title && s.at !== base.at)
       activity.push({ key: "s:" + id, type: "moved", by: w.by, t: w.t, itemId: id, title, status: s.st, shelf: shelfOf(base) });
   }
   for (const [id, who, w] of rateWins) {
@@ -445,6 +462,7 @@ export function deriveView(win: Map<string, Winner>): RoomView {
     members,
     memberMap: new Map(members.map((m) => [m.pub, m])),
     activity,
+    turn: (win.get("turn")?.v as Helper | null | undefined) ?? null,
     maxT,
   };
 }

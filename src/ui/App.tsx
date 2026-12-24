@@ -16,7 +16,8 @@ import { ModalHost } from "./Dialogs";
 import { MiniPlayer, StreamStage, useLives } from "./Stream";
 import { canStream, stopStream } from "../core/stream";
 import { Onboarding } from "./Onboarding";
-import { Logo } from "./Logo";
+import { Logo, MascotPeek } from "./Logo";
+import { VoiceBar } from "./Voice";
 import { Avatar, Empty, TooltipHost, clearTip, cx, tip, useNow } from "./common";
 
 export function App() {
@@ -24,9 +25,10 @@ export function App() {
   const active = useApp((s) => s.active);
   return (
     <Guard>
-      {boot === "loading" ? <div class="splash"><Logo size={72} track={false} /></div> : boot === "onboard" ? <Onboarding /> : <Shell />}
+      {boot === "loading" ? <div class="splash"><Logo size={84} mood="curious" track={false} /></div> : boot === "onboard" ? <Onboarding /> : <Shell />}
       <ModalHost key={active ?? "home"}><Toasts inSheet /></ModalHost>
       <Toasts />
+      <MascotPeek />
       <TooltipHost />
     </Guard>
   );
@@ -43,7 +45,7 @@ class Guard extends Component<{ children: ComponentChildren }, { err: string | n
     if (!this.state.err) return this.props.children;
     return (
       <div class="splash">
-        <Empty title="Woah, something broke" text="Your lists are safe. Reload to keep going." face="sleepy">
+        <Empty title="Woah, something broke" text="Your lists are safe. Reload to keep going." face="dizzy">
           <button class="btn btn--primary" onClick={() => location.reload()}>
             Reload
           </button>
@@ -59,6 +61,8 @@ const CHANNEL_HINT: Record<string, string> = {
   activity: "Everything that happened in this list.",
   people: "Who's in this list, and who's around right now.",
 };
+
+const CHANNEL_ORDER: Channel[] = [...SHELVES.flatMap((shelf) => STATUSES.map((st) => channelFor(shelf, st))), ...TOGETHER];
 
 function Shell() {
   const tag = useApp((s) => s.active);
@@ -77,6 +81,11 @@ function Shell() {
   const content = useRef<HTMLDivElement>(null);
   const edgeSwipe = useRef<{ x: number; y: number; opening: boolean } | null>(null);
   useNotifySound();
+
+  // New screens slide in from the side you're heading to.
+  const place = useApp((s) => (s.active ? s.order.indexOf(s.active) * 100 : 0)) + CHANNEL_ORDER.indexOf(channel);
+  const prev = useRef({ place, dir: "none" });
+  if (prev.current.place !== place) prev.current = { place, dir: place > prev.current.place ? "fwd" : "back" };
 
   useLayoutEffect(() => {
     if (filterTarget.current === channel) content.current?.focus({ preventScroll: true });
@@ -226,7 +235,7 @@ function Shell() {
           <Rail />
           <aside class="sidebar sidebar--empty">
             <div class="side-empty">
-              <Logo size={40} />
+              <Logo size={48} pokeable />
               <p>No lists yet.</p>
             </div>
           </aside>
@@ -374,7 +383,7 @@ function Shell() {
           </div>
         </header>
         {banners}
-        <div class="content" key={tag + channel} ref={content} tabIndex={-1} onScroll={onScroll}>
+        <div class="content" data-dir={prev.current.dir} key={tag + channel} ref={content} tabIndex={-1} onScroll={onScroll}>
           {isBoardChannel(channel) ? (
             <Board key={tag + channel} tag={tag} view={view} shelf={shelf} status={status} filter={filter}
               clearFilter={() => { setFilter(""); setFilterOpen(false); }}
@@ -437,10 +446,12 @@ function Banners() {
   const myParty = useApp((s) => (s.active ? s.party[s.active] ?? null : null));
   const myReady = useApp((s) => (s.active ? s.partyReady[s.active] ?? null : null));
   const hasAnyParty = !!myParty || !!Object.values(presence ?? {}).some((p) => !!p.party);
+  const inVoice = useApp((s) => !!s.voice);
+  const movedBy = useApp((s) => (s.active ? s.moved[s.active] : undefined));
   const now = useNow(10_000, hasAnyParty);
   const partyInfo = tag && view && me && hasAnyParty ? activeParty(presence, myParty, myReady, me.pub, now) : null;
 
-  if (!update && online && !partyInfo) return null;
+  if (!update && online && !partyInfo && !inVoice && !movedBy) return null;
 
   const isHost = !!partyInfo && !!me && partyInfo.by === me.pub;
   const isReady = !!partyInfo && (isHost || myReady === partyInfo.party.id);
@@ -449,6 +460,15 @@ function Banners() {
 
   return (
     <div class="banners">
+      {movedBy && (
+        <div class="banner banner--off banner--moved">
+          <span>
+            <b>This is an old copy.</b> {movedBy} reset the invite link, so friends won't see changes here. Ask for the new link to get back in.
+          </span>
+          <button class="btn btn--ghost btn--sm" onClick={() => openModal({ type: "join" })}>I have a link</button>
+        </div>
+      )}
+      <VoiceBar />
       {partyInfo && tag && me && (
         <div class="banner banner--party">
           <div class="party-main">
@@ -616,6 +636,7 @@ function ToastItem({ t }: { t: Toast }) {
       onPointerEnter={(e) => e.pointerType === "mouse" && setHover(true)}
       onPointerLeave={(e) => e.pointerType === "mouse" && setHover(false)}
     >
+      {!t.forItem && <Logo size={24} track={false} mood={t.kind === "ok" ? "happy" : t.kind === "error" ? "dizzy" : "curious"} />}
       <span>{t.text}</span>
       {t.action && (
         <button

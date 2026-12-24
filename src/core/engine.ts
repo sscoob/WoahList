@@ -4,15 +4,16 @@ import { hex, unhex, importKey, sealJson, openJson, hash36, randomBytes } from "
 import { decodeCode, decodeTransfer, encodeCode, encodeTransfer, newSecret, roomKeys } from "./invite";
 import { computeNextOrder, deriveView, putWinner, sanitizeRegs, cleanValue, shelfItems, type RoomView, type Item } from "./crdt";
 import { shelfOf, type BucketCat } from "./model";
-import type { ItemBase, Meta, ProgressVal, Regs, Status, Winner, Member } from "./model";
+import type { Helper, ItemBase, Meta, ProgressVal, Regs, Status, Winner, Member } from "./model";
 import * as relay from "./relay";
+import { cleanMove, moveD, openMove, rankMoves, sealMove, type Guest, type Move } from "./move";
 import type { Event } from "./relay";
 import { app, toast, isOnline, isBoardChannel, TOGETHER, type Channel, type Me, type Settings, type Presence } from "./store";
 import { sameWork, type Result } from "./search";
 import { missingFrom, type ImportPlan } from "./import";
 import { activeParty, countdownText, isPartyActive, type PartyPing } from "./party";
 import { sfx } from "./sfx";
-import { applyTheme, watchSystemTheme } from "./theme";
+import { applyCalm, applyTheme, watchSystemTheme } from "./theme";
 
 // ---------- persistence ----------
 const LS = {
@@ -20,6 +21,7 @@ const LS = {
   rooms: "wl:rooms",
   settings: "wl:settings",
   read: "wl:read",
+  moves: "wl:moves",
   room: (tag: string) => `wl:room:${tag}`,
 };
 
@@ -69,6 +71,8 @@ interface RoomData {
   lastCa: number;
   dirty: boolean;
   lastRebroadcast: number;
+  /** People who were kept in an invite reset but haven't opened the app since. */
+  expected?: Record<string, Guest>;
 }
 
 interface Rt {
@@ -85,6 +89,8 @@ interface Rt {
   saved?: string;
   pending: Set<string>;
   loaded: boolean;
+  moves: Move[];
+  moving?: boolean;
 }
 
 let readSaveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -233,7 +239,7 @@ async function openRoom(code: string, data?: RoomData | null): Promise<Rt | null
       else part.regs = sanitizeRegs(part.regs, part.pub);
     }
   }
-  const rt: Rt = { data: d, key: roomKey, view: deriveView(new Map()), revision: 0, pending: new Set(), loaded: false };
+  const rt: Rt = { data: d, key: roomKey, view: deriveView(new Map()), revision: 0, pending: new Set(), loaded: false, moves: [] };
   computeView(rt);
   if (me && hasUnpublishedLocal(rt, me.pub)) d.dirty = true;
   rooms.set(tag, rt);
@@ -384,6 +390,7 @@ async function ingest(ev: Event) {
   if (ev.kind === relay.KIND_SIGNAL) return ingestSignal(rt, ev);
   if (ev.kind !== relay.KIND_DOC) return;
   const d = ev.tags.find((x) => x[0] === "d")?.[1];
+  if (d === moveD(tag)) return ingestMove(rt, ev);
   if (!d || !D_RE.test(d) || !d.startsWith(relay.dPrefix(tag))) return;
   const pk = ev.pubkey + "|" + d;
   const isNewer = () => {
@@ -426,6 +433,197 @@ async function ingest(ev: Event) {
   } finally {
     rt.pending.delete(ev.id);
     if (!rt.pending.size && rt.loaded && rt.data.dirty && rooms.get(tag) === rt) scheduleFlush(rt, 500);
+    void followMove(rt);
+  }
+}
+
+// ---------- reset invite link (see move.ts) ----------
+async function ingestMove(rt: Rt, ev: Event) {
+  if (rt.moves.some((m) => m.ev.id === ev.id) || rt.pending.has(ev.id)) return;
+  rt.pending.add(ev.id);
+  try {
+    const move = cleanMove(await openJson(rt.key, ev.content, moveD(rt.data.tag)), ev);
+    // One note per person, like the relays keep it.
+    if (move && !rt.moves.some((m) => m.by === move.by && m.ev.created_at > move.ev.created_at))
+      rt.moves = [...rt.moves.filter((m) => m.by !== move.by), move];
+  } catch {
+    /* not a note we can read */
+  } finally {
+    rt.pending.delete(ev.id);
+    if (!rt.pending.size && rt.loaded && rt.data.dirty && rooms.get(rt.data.tag) === rt) scheduleFlush(rt, 500);
+    void followMove(rt);
+  }
+}
+
+/** Copies what belongs in the new list. Members bring their own registers, so ratings keep their real author. */
+function copyRegs(from: Rt, to: Rt, everything: boolean) {
+  if (!me) return;
+  const win = new Map<string, Winner>();
+  if (everything) {
+    for (const p of Object.values(from.data.parts)) for (const [k, r] of Object.entries(p.regs)) putWinner(win, k, r.v, r.t, p.pub);
+    for (const [k, r] of Object.entries(from.data.mine)) putWinner(win, k, r.v, r.t, me.pub);
+    for (const [k, w] of win) {
+      if (w.by === me.pub || (k !== "meta" && "rnvm".includes(k[0]))) continue;
+      // Half a tick older than the original, so its author stays the author once they arrive.
+      const reg = { v: w.v, t: w.t - 0.5 };
+      if (winsRegister(reg, to.data.mine[k])) to.data.mine[k] = reg;
+    }
+  }
+  for (const [k, r] of Object.entries(from.data.mine)) {
+    // Same-millisecond tie that somebody else won: their value is the one everybody sees.
+    if (everything && win.get(k)?.by !== me.pub) continue;
+    if (winsRegister(r, to.data.mine[k])) to.data.mine[k] = r;
+  }
+  to.data.dirty = true;
+  to.revision++;
+}
+
+/** Puts the new list exactly where the old one was. */
+function swapRoom(from: Rt, to: Rt, ev: Event) {
+  const old = from.data.tag;
+  const tag = to.data.tag;
+  computeView(to);
+  persistRoom(to);
+  const wasActive = app.get().active === old;
+  // First, so another open tab knows where its own copy went (see refreshRoomList). Passing the note on also
+  // means friends who are away for weeks still find the way.
+  save(LS.moves, [...storedMoves().filter((m) => m.ev.id !== ev.id), { ev, at: Date.now(), from: old, to: tag }]);
+  app.set((s) => ({
+    order: [...new Set(s.order.map((t) => (t === old ? tag : t)))],
+    views: { ...s.views, [tag]: to.view },
+    lastRead: { ...s.lastRead, [tag]: Math.max(s.lastRead[old] ?? 0, s.lastRead[tag] ?? 0) },
+    ...(wasActive ? { active: tag } : {}),
+  }));
+  // Swap it in the saved list too, keeping anything another tab just added.
+  const codes = storedCodes().map((c) => (c === from.data.code ? to.data.code : c));
+  save(LS.rooms, [...new Set([...codes, to.data.code])]);
+  disposeRoom(old);
+  try {
+    localStorage.removeItem(LS.room(old));
+  } catch {
+    /* ignore */
+  }
+  applyRoomOrder(app.get().order);
+  save(LS.read, app.get().lastRead);
+  resubscribe();
+  if (wasActive) setHash(`/l/${tag}/${app.get().channel}`);
+}
+
+interface StoredMove {
+  ev: Event;
+  at: number;
+  from?: string;
+  to?: string;
+}
+function storedMoves(): StoredMove[] {
+  const list = load<StoredMove[]>(LS.moves);
+  return Array.isArray(list) ? list.filter((m) => m?.ev?.id && Date.now() - m.at < 120 * 24 * 3600_000).slice(-20) : [];
+}
+
+const inUse = (tag: string) => {
+  const s = app.get();
+  return s.stream?.tag === tag || s.viewing?.tag === tag || s.voice?.tag === tag;
+};
+
+async function followMove(rt: Rt) {
+  const old = rt.data.tag;
+  if (!me || !sk || !rt.moves.length || !rt.loaded || rt.pending.size || rt.moving || rt.leaving || rooms.get(old) !== rt) return;
+  const view = getRoom(old)!;
+  const moves = rankMoves(rt.moves, (pub) => !!view.memberMap.get(pub) && !view.memberMap.get(pub)!.left);
+  if (!moves.length) return;
+  // A note that has a way for me always beats one that doesn't, so nobody can lock others out with a fake.
+  let move = moves[0];
+  let code: string | null = null;
+  for (const m of moves) {
+    code = openMove(sk, me.pub, m);
+    if (code === rt.data.code) code = null;
+    if (code) {
+      move = m;
+      break;
+    }
+  }
+  const name = move.by === me.pub ? "You" : view.memberMap.get(move.by)?.name ?? "Someone";
+  if (!code) {
+    if (app.get().moved[old] !== name) app.set((s) => ({ moved: { ...s.moved, [old]: name } }));
+    return;
+  }
+  // Don't cut off a stream or a call. The minute timer tries again.
+  if (inUse(old)) return;
+  rt.moving = true;
+  try {
+    const secret = decodeCode(code)!;
+    const { tag } = await roomKeys(secret);
+    const next = await openRoom(code, load<RoomData>(LS.room(tag)));
+    if (!next || next === rt || rooms.get(old) !== rt) return;
+    // Left it in another tab a moment ago.
+    const codes = storedCodes();
+    if (codes.length && !codes.includes(rt.data.code) && !codes.includes(code)) return disposeRoom(tag);
+    copyRegs(rt, next, false);
+    const expected = { ...move.who, ...next.data.expected };
+    delete expected[me.pub];
+    next.data.expected = Object.fromEntries(Object.entries(expected).map(([pub, g]) => [pub, { name: g.name, color: g.color }]));
+    swapRoom(rt, next, move.ev);
+    if (move.by !== me.pub) toast(`${name} reset the invite link. You're already moved over, nothing to do.`, { kind: "ok", ms: 7000 });
+  } finally {
+    rt.moving = false;
+  }
+}
+
+/** Everyone who would keep access if the invite link is reset: members plus people who haven't arrived yet. */
+export function peopleOf(tag: string): Record<string, Guest & { waiting?: boolean }> {
+  const rt = rooms.get(tag);
+  const out: Record<string, Guest & { waiting?: boolean }> = {};
+  if (!rt) return out;
+  for (const [pub, g] of Object.entries(rt.data.expected ?? {})) out[pub] = { ...g, waiting: true };
+  for (const m of getRoom(tag)!.members) {
+    if (m.left) delete out[m.pub];
+    else out[m.pub] = { name: m.name, color: m.color };
+  }
+  return out;
+}
+
+export type ResetResult = { ok: true; tag: string } | { ok: false; error: string };
+
+/** New invite link. Everyone except `remove` moves over by themselves; the old link stops working. */
+export async function resetInvite(tag: string, remove: string[] = []): Promise<ResetResult> {
+  const rt = rooms.get(tag);
+  if (!rt || !me || !sk) return { ok: false, error: "Open the list again and retry." };
+  if (rt.moving || rt.leaving) return { ok: false, error: "Already working on it." };
+  if (inUse(tag)) return { ok: false, error: "Leave the stream or voice chat in this list first." };
+  if (app.get().moved[tag]) return { ok: false, error: "This is an old copy of the list. Ask for the new link instead." };
+  if (!rt.loaded || rt.pending.size) return { ok: false, error: "Still syncing this list. Try again in a few seconds." };
+  rt.moving = true;
+  let next: Rt | null = null;
+  const stop = (error: string): ResetResult => {
+    if (next) disposeRoom(next.data.tag);
+    return { ok: false, error };
+  };
+  const offline = "Couldn't reach the sync servers, so nothing changed. Check your internet and try again.";
+  try {
+    const people: Record<string, Guest> = Object.fromEntries(
+      Object.entries(peopleOf(tag)).filter(([pub]) => !remove.includes(pub)).map(([pub, g]) => [pub, { name: g.name, color: g.color }]),
+    );
+    people[me.pub] = { name: me.name, color: me.color };
+    const code = encodeCode(newSecret());
+    next = await openRoom(code);
+    if (!next || rooms.get(tag) !== rt) return stop("Open the list again and retry.");
+    copyRegs(rt, next, true);
+    next.data.expected = Object.fromEntries(Object.entries(people).filter(([pub]) => pub !== me!.pub));
+    // Nobody else knows this secret yet, so there is nothing to download first.
+    next.loaded = true;
+    await flush(next);
+    // Only point people to the new list once it is safely stored.
+    if (next.data.dirty) return stop(offline);
+    const d = moveD(tag);
+    const content = await sealJson(rt.key, sealMove(sk, code, people), d);
+    const ev = relay.sign(sk, relay.KIND_DOC, [["d", d], ["t", relay.tTag(tag)]], content, Math.floor(Date.now() / 1000));
+    if (!(await relay.publish(ev))) return stop(offline);
+    if (rooms.get(tag) !== rt) return stop("Open the list again and retry.");
+    copyRegs(rt, next, true); // Anything that arrived while we were saving.
+    swapRoom(rt, next, ev);
+    return { ok: true, tag: next.data.tag };
+  } finally {
+    rt.moving = false;
   }
 }
 
@@ -456,7 +654,7 @@ async function ingestPresence(rt: Rt, ev: Event) {
   seenPresence.add(ev.id);
   const now = Math.floor(Date.now() / 1000);
   if (ev.created_at < now - 300 || ev.created_at > now + 300) return;
-  let p: { w?: unknown; off?: unknown; live?: unknown; v?: unknown; ts?: unknown; party?: unknown; ready?: unknown };
+  let p: { w?: unknown; off?: unknown; live?: unknown; v?: unknown; vc?: unknown; vm?: unknown; ts?: unknown; party?: unknown; ready?: unknown };
   try {
     p = await openJson(rt.key, ev.content, "p:" + rt.data.tag);
   } catch {
@@ -487,9 +685,14 @@ async function ingestPresence(rt: Rt, ev: Event) {
       fps: Math.min(240, Math.max(1, Number(live.fps) | 0 || 30)),
       since: Math.min(nowMs, Number(live.since) || nowMs),
       a: live.a === true,
+      ...(live.q === true ? { q: true } : {}),
     };
   }
   if (!pres.off && typeof p.v === "string" && SID_RE.test(p.v)) pres.v = p.v;
+  if (!pres.off && typeof p.vc === "string" && SID_RE.test(p.vc)) {
+    pres.vc = p.vc;
+    if (p.vm === true) pres.vm = true;
+  }
   if (!pres.off) {
     const party = cleanPartyPing(p.party, ev.pubkey, nowMs);
     if (party) pres.party = party;
@@ -545,11 +748,11 @@ let lastPresTs = 0;
 // ---------- screen-share signals ----------
 export const SID_RE = /^[0-9a-z]{8,24}$/;
 type SignalHandler = (tag: string, from: string, msg: Record<string, unknown>) => void;
-let signalHandler: SignalHandler | null = null;
+const signalHandlers: SignalHandler[] = [];
 const seenSignals = new Set<string>();
 
 export function onSignal(h: SignalHandler) {
-  signalHandler = h;
+  signalHandlers.push(h);
 }
 
 async function ingestSignal(rt: Rt, ev: Event) {
@@ -564,7 +767,8 @@ async function ingestSignal(rt: Rt, ev: Event) {
   } catch {
     return;
   }
-  if (rooms.get(rt.data.tag) === rt && msg && typeof msg === "object" && !Array.isArray(msg)) signalHandler?.(rt.data.tag, ev.pubkey, msg as Record<string, unknown>);
+  if (rooms.get(rt.data.tag) !== rt || !msg || typeof msg !== "object" || Array.isArray(msg)) return;
+  for (const h of signalHandlers) h(rt.data.tag, ev.pubkey, msg as Record<string, unknown>);
 }
 
 /** Sends a sealed handshake message to everyone in the list (only the addressed session acts on it). */
@@ -595,6 +799,7 @@ function resubscribe() {
         const rt = rooms.get(t)!;
         rt.loaded = true;
         if (rt.data.dirty) scheduleFlush(rt, 500);
+        void followMove(rt);
       }
       if (liveTags.length) app.set((s) => ({ synced: { ...s.synced, ...Object.fromEntries(liveTags.map((t) => [t, true])) } }));
       clearTimeout(rebroadcastTimer);
@@ -608,9 +813,15 @@ function resubscribe() {
   }, 9000);
 }
 
+let movesSentAt = 0;
 /** Re-sends every stored event (they're signed, so anyone can) so lists survive relays that forget. */
 async function rebroadcast() {
   const now = Date.now();
+  const moves = storedMoves();
+  if (moves.length && now - movesSentAt > 6 * 3600_000) {
+    movesSentAt = now;
+    for (const m of moves) await relay.publish(m.ev);
+  }
   for (const rt of rooms.values()) {
     if (now - rt.data.lastRebroadcast < 6 * 3600_000) continue;
     const previous = rt.data.lastRebroadcast;
@@ -638,14 +849,16 @@ async function sendPresence(off = false) {
     const tag = rt.data.tag;
     const w = st.watching?.tag === tag && st.watching.until > now ? st.watching.title : undefined;
     const s = st.stream?.tag === tag ? st.stream : null;
-    const live = s ? { sid: s.sid, res: s.label, fps: s.opts.fps, since: s.since, a: s.hasAudio } : undefined;
+    const live = s ? { sid: s.sid, res: s.label, fps: s.opts.fps, since: s.since, a: s.hasAudio, q: true } : undefined;
     const v = st.viewing?.tag === tag && st.viewing.phase !== "ended" && st.viewing.phase !== "failed" ? st.viewing.sid : undefined;
+    const vc = st.voice?.tag === tag ? st.voice.vid : undefined;
+    const vm = vc && st.voice?.muted ? true : undefined;
     const myParty = st.party[tag];
     const party = myParty && isPartyActive(myParty, now) ? myParty : undefined;
     const myReady = st.partyReady[tag];
     const act = activeParty(st.presence[tag], party ?? null, myReady ?? null, me.pub, now);
     const ready = act && myReady === act.party.id ? myReady : undefined;
-    const content = await sealJson(rt.key, off ? { off: true, ts } : { w, live, v, party, ready, ts }, "p:" + tag);
+    const content = await sealJson(rt.key, off ? { off: true, ts } : { w, live, v, vc, vm, party, ready, ts }, "p:" + tag);
     if (rooms.get(tag) !== rt) continue;
     void relay.publish(relay.sign(sk, relay.KIND_PRESENCE, [["t", relay.tTag(rt.data.tag)]], content, Math.floor(Date.now() / 1000)));
   }
@@ -716,6 +929,7 @@ export async function boot() {
   const settings = load<Partial<Settings>>(LS.settings);
   if (settings) app.set((s) => ({ settings: { ...s.settings, ...settings } }));
   applyTheme(app.get().settings.theme ?? "dark");
+  applyCalm(app.get().settings.calm);
   unwatchTheme?.();
   unwatchTheme = watchSystemTheme(() => app.get().settings.theme ?? "dark");
   app.set({ lastRead: load<Record<string, number>>(LS.read) ?? {} });
@@ -765,7 +979,8 @@ export async function boot() {
   setInterval(() => {
     app.set({ tick: Date.now() });
     const st = app.get();
-    if (document.visibilityState === "visible" || st.stream || st.viewing) void sendPresence();
+    if (document.visibilityState === "visible" || st.stream || st.viewing || st.voice) void sendPresence();
+    for (const rt of [...rooms.values()]) void followMove(rt);
   }, 60_000);
   setTimeout(() => void sendPresence(), 2500);
 
@@ -801,6 +1016,7 @@ export async function boot() {
       if (settings) {
         app.set((s) => ({ settings: { ...s.settings, ...settings } }));
         applyTheme(app.get().settings.theme ?? "dark");
+        applyCalm(app.get().settings.calm);
       }
     } else if (e.key === LS.read) {
       const read = load<Record<string, number>>(LS.read);
@@ -843,6 +1059,17 @@ async function refreshRoomList() {
     syncAgain = true;
     return;
   }
+  // A list that moved to a new invite link in another tab: bring along what only this tab knew.
+  for (const m of storedMoves()) {
+    const from = m.from && !order.includes(m.from) ? rooms.get(m.from) : undefined;
+    const to = m.to && order.includes(m.to) ? rooms.get(m.to) : undefined;
+    if (!from || !to) continue;
+    copyRegs(from, to, false);
+    computeView(to);
+    persistRoom(to);
+    scheduleFlush(to, 500);
+    if (app.get().active === m.from) app.set({ active: m.to! });
+  }
   for (const tag of [...rooms.keys()]) if (!order.includes(tag)) disposeRoom(tag);
   const active = app.get().active;
   applyRoomOrder(order);
@@ -865,6 +1092,7 @@ function applyRoomOrder(order: string[]) {
     synced: remaining(s.synced),
     party: remaining(s.party),
     partyReady: remaining(s.partyReady),
+    moved: remaining(s.moved),
     lastRead: remaining(s.lastRead),
   }));
 }
@@ -1031,6 +1259,11 @@ export function moveRoom(tag: string, toIndex: number) {
 
 export function renameRoom(tag: string, meta: Meta) {
   write(tag, [["meta", meta]]);
+}
+
+/** The list's connection helper for streams and calls. null removes it. */
+export function setHelper(tag: string, helper: Helper | null) {
+  write(tag, [["turn", helper]]);
 }
 
 export function codeOf(tag: string) {
@@ -1283,6 +1516,7 @@ export function removeSite(tag: string, id: string) {
 export function updateSettings(patch: Partial<Settings>) {
   app.set((s) => ({ settings: { ...s.settings, ...patch } }));
   if ("theme" in patch) applyTheme(app.get().settings.theme ?? "dark");
+  if ("calm" in patch) applyCalm(patch.calm);
   save(LS.settings, app.get().settings);
 }
 

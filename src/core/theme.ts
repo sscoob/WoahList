@@ -55,3 +55,10 @@ export function watchSystemTheme(getPref: () => ThemePref): () => void {
   }
   return () => {};
 }
+
+/** "Less motion" from Settings. CSS follows the attribute, code asks reduceMotion(). */
+export function applyCalm(calm = false) {
+  if (typeof document === "undefined" || !document.documentElement?.dataset) return;
+  if (calm) document.documentElement.dataset.calm = "1";
+  else delete document.documentElement.dataset.calm;
+}

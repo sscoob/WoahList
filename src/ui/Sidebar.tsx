@@ -11,8 +11,10 @@ import {
   Link,
   ListOrdered,
   LogOut,
+  Mic,
   MonitorPlay,
   Pencil,
+  RotateCcwKey,
   ScreenShare,
   ScreenShareOff,
   Search,
@@ -32,6 +34,7 @@ import { Avatar, cx, tip, useActiveRect } from "./common";
 import { promptInstall } from "./install";
 import { LivePill, useLives } from "./Stream";
 import { stopStream, watch } from "../core/stream";
+import { useCallers } from "./Voice";
 
 export const CHANNEL_ICON: Record<Channel, typeof Activity> = {
   next: ListOrdered,
@@ -71,12 +74,13 @@ export function Sidebar() {
   const [menu, setMenu] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const lives = useLives(tag);
+  const callers = useCallers(tag);
   const myLive = useApp((s) => !!s.stream && s.stream.tag === s.active);
   const foldedList = useApp((s) => s.settings.folded);
   const foldedKey = foldedList?.join(",") ?? "";
   const folded = new Set(foldedList ?? []);
   const current = isBoardChannel(channel) ? shelfOfChannel(channel) : null;
-  const bar = useActiveRect(listRef, ".channel-row.is-active", [channel, tag, foldedKey, view ? 1 : 0, lives.length, myLive]);
+  const bar = useActiveRect(listRef, ".channel-row.is-active", [channel, tag, foldedKey, view ? 1 : 0, lives.length, myLive, callers.length > 0]);
   useEffect(() => {
     if (!current || !foldedList?.includes(current)) return;
     updateSettings({ folded: foldedList.filter((s) => s !== current) });
@@ -120,7 +124,7 @@ export function Sidebar() {
         <span class="chan-label">{channelLabel(ch)}</span>
         {ch === "live" && (lives.length > 0 || myLive) ? (
           <LivePill small />
-        ) : badge ? <span class="chan-badge">{badge > 99 ? "99+" : badge}</span> : count !== undefined && count > 0 ? <span class="chan-count">{count}</span> : null}
+        ) : badge ? <span class="chan-badge" key={badge}>{badge > 99 ? "99+" : badge}</span> : count !== undefined && count > 0 ? <span class="chan-count" key={count}>{count}</span> : null}
       </button>
     );
   };
@@ -202,6 +206,15 @@ export function Sidebar() {
               ))}
             </div>
           )}
+          {callers.length > 0 && (
+            <button class="chan-voice" onClick={() => { sfx.tap(); go(tag, "live"); }} {...tip("Open voice chat", "right")}>
+              <Mic size={14} />
+              <span class="chan-voice-faces">
+                {callers.slice(0, 6).map((c) => <span key={c.vid} class={cx("caller", c.talking && "is-talking")}><Avatar name={c.name} color={c.color} size={20} /></span>)}
+              </span>
+              <span>{callers.length === 1 ? `${callers[0].name} in voice` : `${callers.length} in voice`}</span>
+            </button>
+          )}
           {row("sites", view?.sites.length)}
           {row("activity", undefined, unreadActivity)}
           {row("people", onlineCount)}
@@ -255,6 +268,7 @@ function ListMenu({ onClose }: { onClose: () => void }) {
   return (
     <div class="menu side-menu" ref={ref} role="menu">
       {item("Invite friends", UserPlus, () => openModal({ type: "invite" }))}
+      {item("Reset invite link", RotateCcwKey, () => openModal({ type: "reset" }))}
       {item("Edit list", Pencil, () => openModal({ type: "list-settings" }))}
       <div class="menu-sep" />
       {item("Leave list", LogOut, () => openModal({ type: "leave" }), true)}

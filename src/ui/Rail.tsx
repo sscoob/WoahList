@@ -4,6 +4,7 @@ import { app, isOnline, openModal, useApp } from "../core/store";
 import { go, moveRoom, unreadCount } from "../core/engine";
 import { colorOf } from "../core/model";
 import { sfx } from "../core/sfx";
+import { boop } from "../core/mascot";
 import { Logo } from "./Logo";
 import { cx, initials, tip } from "./common";
 
@@ -27,13 +28,13 @@ export function Rail() {
     <div class="rail">
       <button
         class="rail-home"
-        {...tip("WoahList", "right")}
+        {...tip("Boop!", "right")}
         onClick={() => {
-          sfx.pop();
+          boop();
           if (order[0] && !active) go(order[0], "next");
         }}
       >
-        <Logo size={48} />
+        <Logo size={48} dressed />
       </button>
       <div class="rail-divider" />
       <div

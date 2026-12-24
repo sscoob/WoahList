@@ -1,14 +1,15 @@
 import { useMemo, useRef, useState } from "preact/hooks";
-import { Pencil, Plus, RotateCcw, UserPlus } from "lucide-preact";
+import { Hand, Pencil, Plus, RotateCcw, UserMinus, UserPlus } from "lucide-preact";
 import { isOnline, openModal, toast, useApp } from "../core/store";
 import { go, restoreItem, saveSite } from "../core/engine";
 import { watch } from "../core/stream";
+import { sendBoop } from "../core/boop";
 import { SHELF_STATUS_INFO, colorOf, ratingLabel } from "../core/model";
 import type { Act, RoomView, MemberView } from "../core/crdt";
 import { ACTIVITY_FILTERS, filterActivity, type ActivityFilter } from "../core/board";
 import { prettyHost } from "../core/search";
 import { sfx } from "../core/sfx";
-import { Avatar, Empty, RatingChip, cx, navigateChoices, timeAgo, tip, useActiveRect, useFlip } from "./common";
+import { Avatar, Empty, RatingChip, cx, navigateChoices, timeAgo, tip, useActiveRect, useFlip, reduceMotion } from "./common";
 import { favicon } from "./ItemSheet";
 import { LivePill } from "./Stream";
 import { StatsPanel } from "./StatsPanel";
@@ -318,6 +319,24 @@ function Members({ tag, view, compact }: { tag: string; view: RoomView; compact:
     return (
       <div key={m.pub} class={cx("person", !isOn && "is-off")}>
         {inner}
+        {m.pub !== me?.pub && (
+          <span class="person-acts">
+            {isOn && (
+              <button class="icon-btn person-boop" {...tip(`Boop ${m.name}`)} onClick={(e) => {
+                if (sendBoop(tag, m.pub, m.name) && !reduceMotion()) e.currentTarget.closest(".person")?.querySelector(".avatar")?.animate?.(
+                  [{ transform: "none" }, { transform: "scale(.8) rotate(-12deg)" }, { transform: "scale(1.15) rotate(8deg)" }, { transform: "none" }],
+                  { duration: 420, easing: "ease-out" });
+              }}>
+                <Hand size={16} />
+              </button>
+            )}
+            {!compact && (
+              <button class="icon-btn" {...tip(`Remove ${m.name}`)} onClick={() => { sfx.open(); openModal({ type: "reset", pub: m.pub }); }}>
+                <UserMinus size={16} />
+              </button>
+            )}
+          </span>
+        )}
       </div>
     );
   };

@@ -32,9 +32,12 @@ export function Onboarding() {
   return (
     <div class="onboard">
       <div class="onboard-glow" style={{ "--lc": colorOf(color) }} />
+      <div class="onboard-drift" aria-hidden="true">
+        {["🍿", "🎬", "📚", "⭐", "🎮", "✈️", "🎧", "🍜"].map((e, i) => <span key={e} style={{ "--i": i }}>{e}</span>)}
+      </div>
       <div class="onboard-card">
         <div class="onboard-logo">
-          <Logo size={88} surprised={name.length > 0} />
+          <Logo size={104} mood={err ? "dizzy" : mode === "transfer" ? "wink" : name.trim() ? (name.trim().length > 12 ? "star" : "happy") : "curious"} pokeable />
         </div>
         <h1>
           WoahList<span class="dot">.</span>

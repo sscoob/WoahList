@@ -13,6 +13,7 @@
 //   t:<id>               string[] (tags)              anyone
 //   v:<id>:<pub>         boolean | null (upvote)      only <pub>
 //   m:<pub>              Member                       only <pub>
+//   turn                 Helper | null (1.2)          anyone
 
 export type Status = "next" | "watching" | "backlog" | "done";
 export type Shelf = "watch" | "read" | "bucket";
@@ -85,6 +86,13 @@ export interface Site {
 export interface ProgressVal {
   at: string;
   note?: string;
+}
+
+/** Optional connection helper (a TURN server) for networks that block direct connections. */
+export interface Helper {
+  url: string;
+  user: string;
+  pass: string;
 }
 
 export interface Meta {

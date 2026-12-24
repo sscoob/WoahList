@@ -1,6 +1,17 @@
 // Newest first. The first note of the current version shows in the "Updated" toast.
 export const CHANGELOG: { version: string; date: string; notes: string[] }[] = [
   {
+    version: "1.2.0",
+    date: "2026-12-24",
+    notes: [
+      "The little yellow face is alive now: it watches, naps, cheers and judges your ratings. Go on, boop it.",
+      "Voice chat in the Live tab: talk with up to 8 friends, with or without a stream.",
+      "Reset your invite link to turn off the old one or remove someone. Friends who stay move over by themselves.",
+      "Pick your own picture quality while watching a friend's stream.",
+      "More motion everywhere, plus boops for friends. Too much? Turn on Less motion in Settings.",
+    ],
+  },
+  {
     version: "1.1.0",
     date: "2026-12-23",
     notes: [

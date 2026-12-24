@@ -36,6 +36,7 @@ import {
   retryWatch,
   sendStreamChat,
   sendStreamReact,
+  setViewQuality,
   startStream,
   stopStream,
   streamOpts,
@@ -46,6 +47,8 @@ import {
   type Stats,
   type StreamMsg,
 } from "../core/stream";
+import { VIEW_SIZES, viewLabel } from "../core/quality";
+import { VoiceCard } from "./Voice";
 import { Avatar, DlgHead, Empty, cx, tip, useNow } from "./common";
 
 // ---------- helpers ----------
@@ -339,6 +342,7 @@ export function StreamStage({ tag, view }: { tag: string; view: RoomView }) {
   const mine = stream?.tag === tag;
   const stageBody = (
     <div class="stage">
+      <VoiceCard tag={tag} />
       {mine && <MyStream view={view} chatOpen={chatOpen} unread={unread} onToggleChat={toggleChat} />}
       {lives.length > 0 && (
         <>
@@ -654,6 +658,7 @@ function useVolume() {
 function Player({ chatOpen, unread, onToggleChat }: { chatOpen: boolean; unread: number; onToggleChat: () => void }) {
   const { viewing, name, color, live } = useStreamer();
   const { vol, muted, setVol, toggleMute } = useVolume();
+  const vq = useApp((s) => s.settings.vq ?? 0);
   const wrap = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [idle, setIdle] = useState(false);
@@ -767,6 +772,11 @@ function Player({ chatOpen, unread, onToggleChat }: { chatOpen: boolean; unread:
                 <button class="btn btn--ghost btn--sm" onClick={() => leaveWatch()}>
                   Back
                 </button>
+                {viewing.why?.includes("directly") && (
+                  <button class="btn btn--ghost btn--sm" onClick={() => openModal({ type: "helper" })}>
+                    Set up a helper
+                  </button>
+                )}
                 {live && (
                   <button class="btn btn--primary btn--sm" onClick={retryWatch}>
                     <RotateCw size={16} /> Try again
@@ -836,6 +846,17 @@ function Player({ chatOpen, unread, onToggleChat }: { chatOpen: boolean; unread:
         </div>
         <ReactBar disabled={phase !== "live" || !viewing.chatReady} />
         <span class="pspacer" />
+        {live?.q && (
+          <span class="pq">
+            <select value={String(vq)} aria-label="Picture quality for me" disabled={phase !== "live" || !viewing.chatReady}
+              onChange={(e) => {
+                sfx.pop();
+                setViewQuality(Number(e.currentTarget.value));
+              }}>
+              {VIEW_SIZES.map((h) => <option key={h} value={String(h)}>{viewLabel(h)}</option>)}
+            </select>
+          </span>
+        )}
         <button class={cx("pbtn", showStats && "is-on")} aria-pressed={showStats} {...tip("Stream info")} onClick={() => setShowStats(!showStats)}>
           <Info size={20} />
         </button>

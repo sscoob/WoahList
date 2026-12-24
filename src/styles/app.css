@@ -484,16 +484,6 @@ input::placeholder {
 .logo {
   display: block;
 }
-.logo-eyes {
-  transform-box: fill-box;
-  transform-origin: center;
-  transition: transform 0.07s ease-in-out;
-}
-.logo-mouth {
-  transition:
-    rx 0.25s var(--spring),
-    ry 0.25s var(--spring);
-}
 .rail-divider {
   width: 32px;
   height: 2px;
@@ -871,7 +861,7 @@ button.side-cat:hover {
   pointer-events: none;
 }
 @media (max-height: 900px) and (min-width: 861px) {
-  .together-rows:not(:has(.chan-lives)) {
+  .together-rows:not(:has(.chan-lives, .chan-voice)) {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -4117,7 +4107,7 @@ button.side-cat:hover {
   font-weight: 500;
   animation: toast-in 0.32s var(--spring);
 }
-.toast > span:first-child {
+.toast > span {
   min-width: 0;
   overflow-wrap: anywhere;
 }

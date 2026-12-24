@@ -42,6 +42,12 @@ export interface Settings {
   /** stream player volume 0..1 and mute */
   svol?: number;
   smute?: boolean;
+  /** Picture size I ask streamers for (0 = full quality). */
+  vq?: number;
+  /** Less motion everywhere in the app. */
+  calm?: boolean;
+  /** The mascot pops up on big moments (default on). */
+  peek?: boolean;
 }
 
 /** What a streamer tells the list about their stream (inside presence). */
@@ -51,6 +57,8 @@ export interface LiveInfo {
   fps: number;
   since: number;
   a?: boolean;
+  /** Their app lets each viewer pick a picture size (1.2+). */
+  q?: boolean;
 }
 
 /** My own outgoing stream. */
@@ -75,6 +83,17 @@ export interface ViewState {
   why?: string;
   rev: number;
   chatReady?: boolean;
+}
+
+/** The voice call I'm in. */
+export interface VoiceState {
+  tag: string;
+  vid: string;
+  muted: boolean;
+  /** pubs making sound right now, me included */
+  talking: string[];
+  /** pubs my voice is connected to */
+  linked: string[];
 }
 
 /** Ephemeral chat message sent over a live stream's DataChannel. */
@@ -109,6 +128,9 @@ export interface Presence {
   v?: string;
   party?: PartyPing;
   ready?: string;
+  /** their session in the voice call, and whether they're muted */
+  vc?: string;
+  vm?: boolean;
 }
 
 export type Modal =
@@ -125,7 +147,9 @@ export type Modal =
   | { type: "install" }
   | { type: "transfer" }
   | { type: "golive" }
-  | { type: "shortcuts" };
+  | { type: "shortcuts" }
+  | { type: "reset"; pub?: string; done?: { tag: string; removed: number } }
+  | { type: "helper" };
 
 export interface Toast {
   id: number;
@@ -164,6 +188,9 @@ export interface AppState {
   streamBursts: (StreamBurst & { viewer: boolean })[];
   party: Record<string, PartyPing>;
   partyReady: Record<string, string>;
+  voice: VoiceState | null;
+  /** Lists that got a new invite link without me: tag -> who reset it. */
+  moved: Record<string, string>;
 }
 
 const initial: AppState = {
@@ -194,6 +221,8 @@ const initial: AppState = {
   streamBursts: [],
   party: {},
   partyReady: {},
+  voice: null,
+  moved: {},
 };
 
 let state = initial;

@@ -13,9 +13,13 @@ export function resLabel(res: string) {
   return RESOLUTIONS.find((r) => r.id === res)?.label ?? res;
 }
 
+/** Picture sizes a viewer can ask for. 0 = whatever the streamer picked. */
+export const VIEW_SIZES = [0, 720, 480, 360] as const;
+export const viewLabel = (h: number) => (h ? `${h}p` : "Full");
+
 /** Bits per second we let the encoder use for one viewer. */
 export function targetBitrate(height: number, fps: number): number {
-  const at60 = height >= 2000 ? 25 : height >= 1400 ? 14 : height >= 1000 ? 8 : height >= 700 ? 4.5 : 2.5; // Mbps
+  const at60 = height >= 2000 ? 25 : height >= 1400 ? 14 : height >= 1000 ? 8 : height >= 700 ? 4.5 : height >= 420 ? 2.5 : 1.2; // Mbps
   const f = fps >= 50 ? 1 : fps >= 25 ? 0.62 : 0.4;
   return Math.round(at60 * f * 1e6);
 }

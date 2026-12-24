@@ -2,10 +2,12 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { ComponentChildren, RefObject } from "preact";
 import { BookImage, BookOpen, BookText, Film, Flag, Gamepad2, Mountain, Plane, Shapes, Target, Tv, Users, Utensils, Video, Sparkles, X } from "lucide-preact";
 import { colorOf, fmtRating, ratingColor, type BucketCat, type Cat } from "../core/model";
-import { closeModal, toast } from "../core/store";
+import { app, closeModal, toast, useApp } from "../core/store";
+import type { Mood } from "../core/mascot";
 import { sfx } from "../core/sfx";
+import { Logo } from "./Logo";
 
-export const reduceMotion = () => typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+export const reduceMotion = () => !!app.get().settings.calm || typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 export function cx(...c: (string | false | null | undefined)[]) {
   return c.filter(Boolean).join(" ");
@@ -249,6 +251,81 @@ export function confetti(x: number, y: number, count = 18) {
   }
 }
 
+/** A little label that floats up from a button, like "+1". */
+export function floatUp(from: Element | null | undefined, text: string) {
+  if (!from || reduceMotion()) return;
+  const { x, y } = centerOf(from);
+  const el = document.createElement("i");
+  el.className = "float-up";
+  el.textContent = text;
+  el.style.left = x + "px";
+  el.style.top = y + "px";
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 800);
+}
+
+let reveals = 0;
+/** Runs a change behind a circle that opens from (x, y). Browsers without view transitions just change. */
+export function revealFrom(x: number, y: number, change: () => void) {
+  const doc = document as Document & { startViewTransition?: (cb: () => void) => { ready: Promise<void>; finished: Promise<void> } };
+  if (!doc.startViewTransition || reduceMotion()) return change();
+  const root = document.documentElement;
+  const id = ++reveals;
+  root.classList.add("is-revealing");
+  const t = doc.startViewTransition(change);
+  t.ready
+    .then(() => {
+      const r = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+      root.animate({ clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${r}px at ${x}px ${y}px)`] }, { duration: 520, easing: "cubic-bezier(.4,0,.2,1)", pseudoElement: "::view-transition-new(root)" });
+    })
+    .catch(() => {});
+  t.finished.catch(() => {}).then(() => id === reveals && root.classList.remove("is-revealing"));
+}
+
+/** Posters lean toward the pointer. One listener on the grid, no re-renders. */
+export function useTilt(ref: RefObject<HTMLElement | null>, dep: unknown) {
+  const calm = useApp((s) => !!s.settings.calm);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || reduceMotion() || !matchMedia("(hover: hover) and (pointer: fine)").matches) return;
+    let current: HTMLElement | null = null;
+    let raf = 0;
+    const clear = () => {
+      cancelAnimationFrame(raf);
+      current?.classList.remove("is-tilting");
+      current = null;
+    };
+    const move = (e: PointerEvent) => {
+      const next = (e.target as HTMLElement).closest<HTMLElement>(".card-poster");
+      if (next !== current) {
+        clear();
+        current = next;
+        current?.classList.add("is-tilting");
+      }
+      if (!current) return;
+      const target = current;
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        const r = target.getBoundingClientRect();
+        if (!r.width || !r.height) return;
+        const x = (e.clientX - r.left) / r.width - 0.5;
+        const y = (e.clientY - r.top) / r.height - 0.5;
+        target.style.setProperty("--ry", `${(x * 11).toFixed(2)}deg`);
+        target.style.setProperty("--rx", `${(-y * 9).toFixed(2)}deg`);
+        target.style.setProperty("--gx", `${((x + 0.5) * 100).toFixed(0)}%`);
+        target.style.setProperty("--gy", `${((y + 0.5) * 100).toFixed(0)}%`);
+      });
+    };
+    el.addEventListener("pointermove", move, { passive: true });
+    el.addEventListener("pointerleave", clear);
+    return () => {
+      clear();
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerleave", clear);
+    };
+  }, [dep, calm]);
+}
+
 export function centerOf(el: Element | null | undefined) {
   const r = el?.getBoundingClientRect();
   return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : { x: innerWidth / 2, y: innerHeight / 2 };
@@ -358,46 +435,14 @@ export function DlgHead({ title, sub }: { title: string; sub?: ComponentChildren
   );
 }
 
-export function Empty(props: { title: string; text?: string; children?: ComponentChildren; face?: "woah" | "sleepy" | "happy" }) {
+export function Empty(props: { title: string; text?: string; children?: ComponentChildren; face?: Mood }) {
   return (
     <div class="empty">
-      <FaceMark mood={props.face ?? "woah"} />
+      <Logo size={84} mood={props.face ?? "curious"} pokeable class="facemark" />
       <h3>{props.title}</h3>
       {props.text && <p>{props.text}</p>}
       {props.children && <div class="empty-actions">{props.children}</div>}
     </div>
-  );
-}
-
-/** Small static logo face for empty states. */
-export function FaceMark({ mood = "woah", size = 72 }: { mood?: "woah" | "sleepy" | "happy"; size?: number }) {
-  return (
-    <svg class="facemark" viewBox="0 0 512 512" width={size} height={size} aria-hidden="true">
-      <rect width="512" height="512" rx="150" fill="var(--accent)" />
-      {mood === "sleepy" ? (
-        <g stroke="#0b0b0d" stroke-width="30" stroke-linecap="round" fill="none">
-          <path d="M150 236 q40 30 80 0" />
-          <path d="M282 236 q40 30 80 0" />
-          <path d="M226 360 h60" />
-        </g>
-      ) : mood === "happy" ? (
-        <g fill="#0b0b0d">
-          <ellipse cx="190" cy="226" rx="40" ry="60" />
-          <ellipse cx="322" cy="226" rx="40" ry="60" />
-          <path d="M196 338 q60 70 120 0 z" />
-          <circle cx="204" cy="202" r="14" fill="#fff" />
-          <circle cx="336" cy="202" r="14" fill="#fff" />
-        </g>
-      ) : (
-        <g fill="#0b0b0d">
-          <ellipse cx="190" cy="226" rx="40" ry="60" />
-          <ellipse cx="322" cy="226" rx="40" ry="60" />
-          <ellipse cx="256" cy="366" rx="27" ry="32" />
-          <circle cx="204" cy="202" r="14" fill="#fff" />
-          <circle cx="336" cy="202" r="14" fill="#fff" />
-        </g>
-      )}
-    </svg>
   );
 }
 

@@ -6,7 +6,8 @@ import { BUCKET_CATS, BUCKET_CAT_LABEL, CATS, CAT_LABEL, SHELF_LABEL, SHELF_STAT
 import { boardMatches, pickIndex } from "../core/board";
 import { shelfItems, type Item, type RoomView } from "../core/crdt";
 import { sfx } from "../core/sfx";
-import { BucketIcon, Empty, KindIcon, Poster, RatingChip, centerOf, confetti, cx, reduceMotion, tip, useFlip } from "./common";
+import { cheer } from "../core/mascot";
+import { BucketIcon, Empty, KindIcon, Poster, RatingChip, centerOf, confetti, cx, floatUp, reduceMotion, tip, useFlip, useTilt } from "./common";
 
 const MOVE_ICON: Record<Status, typeof ListOrdered> = {
   next: ListOrdered,
@@ -35,6 +36,7 @@ export function VoteButton({ tag, item, view, me, showNames }: {
     <button type="button" class={cx("chip upvote", voted && "is-on")} aria-pressed={voted} {...tip(label)}
       onClick={(e) => {
         e.stopPropagation();
+        if (!voted) floatUp(e.currentTarget, isBucket ? "I'm in" : "+1");
         toggleVote(tag, item.id);
       }}>
       <ArrowUp size={15} />
@@ -54,6 +56,7 @@ export function moveItem(tag: string, item: Item, st: Status, from?: Element | n
   setStatus(tag, item.id, st);
   if (st === "done") {
     sfx.finish();
+    cheer("joy", item.bucket ? "goal" : "done");
     if (from) {
       const c = centerOf(from);
       confetti(c.x, c.y, 14);
@@ -155,6 +158,7 @@ export function Board({ tag, view, shelf, status, filter, clearFilter, onJump }:
   const order = useMemo(() => shown.map((i) => i.id).join(","), [shown]);
   const shownIds = useMemo(() => shown.map((i) => i.id), [shown]);
   useFlip(gridRef, compact ? "list:" + order : order);
+  useTilt(gridRef, `${shelf}${status}${compact}${!shown.length}`);
   // Keep multi-select clean when items disappear or the user hits Escape.
   useEffect(() => {
     if (!selecting) return;
@@ -209,6 +213,7 @@ export function Board({ tag, view, shelf, status, filter, clearFilter, onJump }:
     if (!moved) return;
     if (st === "done") {
       sfx.finish();
+      cheer("joy", isBucket ? "goal" : "done");
       if (from) {
         const c = centerOf(from);
         confetti(c.x, c.y, 18);
@@ -265,6 +270,7 @@ export function Board({ tag, view, shelf, status, filter, clearFilter, onJump }:
     };
     if (again || reduceMotion()) return reveal();
     setPicking(true);
+    cheer("curious", "pick");
     // Highlight only the two changing cards instead of redrawing the board on every tick.
     let spot: Element | undefined;
     const steps = 6;
@@ -301,7 +307,7 @@ export function Board({ tag, view, shelf, status, filter, clearFilter, onJump }:
     return (
       <>
         {bucketStats && bucketStats.total > 0 && <BucketMeter stats={bucketStats} />}
-        <Empty title={info.label + " is empty"} text={info.empty} face={status === "done" ? "sleepy" : "woah"}>
+        <Empty title={info.label + " is empty"} text={info.empty} face={status === "done" ? "sleepy" : "curious"}>
           <button class="btn btn--primary" onClick={() => openModal({ type: "add" })}>
             <Plus size={18} /> {isBucket ? "Add a goal" : "Add something"}
           </button>
@@ -777,6 +783,7 @@ function BucketCard(props: CardProps) {
             onClick={(e) => {
               e.stopPropagation();
               sfx.tap();
+              floatUp(e.currentTarget, "+1");
               const nextAt = bumpProgress(item.progress?.at, catOf(item), true);
               setProgress(tag, item.id, { at: nextAt, ...(item.progress?.note ? { note: item.progress.note } : {}) });
             }}
@@ -922,6 +929,7 @@ function Card(props: CardProps) {
               onClick={(e) => {
                 e.stopPropagation();
                 sfx.tap();
+                floatUp(e.currentTarget, "+1");
                 const nextAt = bumpProgress(item.progress?.at, catOf(item));
                 setProgress(tag, item.id, { at: nextAt, ...(item.progress?.note ? { note: item.progress.note } : {}) });
               }}

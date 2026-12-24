@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { Minus, Plus } from "lucide-preact";
 import { RATING_MAX, RATING_MIN, ratingColor, ratingLabel } from "../core/model";
 import { sfx } from "../core/sfx";
+import { cheer, moodForRating } from "../core/mascot";
+import { Logo } from "./Logo";
 import { centerOf, confetti, cx } from "./common";
 
 const SPAN = RATING_MAX - RATING_MIN;
@@ -40,9 +42,13 @@ export function RatingSlider({ value, onCommit }: { value: number | null; onComm
     onCommit(v);
     if (v === RATING_MAX) {
       sfx.woah();
+      cheer("star", "woah");
       const c = centerOf(numRef.current);
       confetti(c.x, c.y, 26);
-    } else if (v === RATING_MIN) sfx.boo();
+    } else if (v === RATING_MIN) {
+      sfx.boo();
+      cheer("shock", "crime");
+    }
     else if (v !== null) sfx.success();
   };
 
@@ -108,6 +114,7 @@ export function RatingSlider({ value, onCommit }: { value: number | null; onComm
   return (
     <div class={cx("rate", live === RATING_MAX && "is-woah", live === RATING_MIN && "is-crime", live === null && "is-empty")}>
       <div class="rate-head">
+        <Logo size={46} mood={moodForRating(live)} class="rate-face" />
         <div class="rate-num" ref={numRef} style={{ "--rc": color }}>
           <span key={bump} class="rate-val">
             {live === null ? "?" : live}

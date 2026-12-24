@@ -26,13 +26,14 @@ import { exportRoomJson, exportRoomMarkdown } from "../core/export";
 import { planImport, type ImportPlan } from "../core/import";
 import { VERSION, applyUpdate } from "../core/update";
 import { sfx } from "../core/sfx";
-import { Avatar, copyText, DlgHead, cx, isStandalone } from "./common";
+import { Avatar, centerOf, copyText, DlgHead, cx, isStandalone, revealFrom } from "./common";
 import { Logo } from "./Logo";
 import { ItemSheet } from "./ItemSheet";
 import { AddDialog } from "./AddDialog";
 import { JumpDialog } from "./JumpDialog";
 import { canPromptInstall, promptInstall } from "./install";
 import { GoLiveDialog } from "./Stream";
+import { HelperDialog, ResetDialog } from "./ListTools";
 
 // ---------------- host ----------------
 function modalKey(m: Modal): string {
@@ -43,6 +44,8 @@ function modalKey(m: Modal): string {
       return "add:" + (m.query ?? "");
     case "join":
       return "join:" + (m.code ?? "");
+    case "reset":
+      return m.done ? "reset:done" : "reset";
     case "site":
       return "site:" + (m.id ?? "new");
     default:
@@ -214,6 +217,10 @@ function renderModal(m: Modal) {
       return <GoLiveDialog />;
     case "shortcuts":
       return <ShortcutsDialog />;
+    case "reset":
+      return <ResetDialog pub={m.pub} done={m.done} />;
+    case "helper":
+      return <HelperDialog />;
   }
 }
 
@@ -395,6 +402,9 @@ function Invite() {
         <p class="note">
           <KeyRound size={14} /> The link is the key. Anyone who has it can see and edit this list, so only share it with friends.
         </p>
+        <button class="link-btn" onClick={() => app.set({ modal: { type: "reset" } })}>
+          Link got out, or want to remove someone? Reset it
+        </button>
       </div>
     </div>
   );
@@ -538,6 +548,24 @@ function ListSettings() {
             </div>
           </div>
         )}
+        <div class="set-row">
+          <div>
+            <b>Reset invite link</b>
+            <small>Turn off the old link or remove someone</small>
+          </div>
+          <button type="button" class="btn btn--ghost btn--sm" onClick={() => app.set({ modal: { type: "reset" } })}>
+            <KeyRound size={14} /> Reset
+          </button>
+        </div>
+        <div class="set-row">
+          <div>
+            <b>Connection helper</b>
+            <small>{view?.turn ? "On for streams and calls" : "For streams or calls that can't connect"}</small>
+          </div>
+          <button type="button" class="btn btn--ghost btn--sm" onClick={() => app.set({ modal: { type: "helper" } })}>
+            {view?.turn ? "Change" : "Set up"}
+          </button>
+        </div>
         <div class="row-end">
           <button type="button" class="btn btn--danger-ghost" onClick={() => app.set({ modal: { type: "leave" } })}>
             Leave list
@@ -639,6 +667,20 @@ function SiteDialog({ id }: { id?: string }) {
 }
 
 // ---------------- settings ----------------
+function Toggle({ title, hint, on, set }: { title: string; hint: string; on: boolean; set: (on: boolean) => void }) {
+  return (
+    <div class="set-row">
+      <div>
+        <b>{title}</b>
+        <small>{hint}</small>
+      </div>
+      <button class={cx("switch", on && "is-on")} role="switch" aria-checked={on} aria-label={title} onClick={() => { sfx.pop(); set(!on); }}>
+        <span />
+      </button>
+    </div>
+  );
+}
+
 function SettingsDialog() {
   const me = useApp((s) => s.me);
   const settings = useApp((s) => s.settings);
@@ -697,9 +739,10 @@ function SettingsDialog() {
                   role="radio"
                   aria-checked={active}
                   class={cx("theme-opt", active && "is-on")}
-                  onClick={() => {
+                  onClick={(e) => {
                     sfx.tap();
-                    if (!active) updateSettings({ theme: value });
+                    const { x, y } = centerOf(e.currentTarget);
+                    if (!active) revealFrom(x, y, () => updateSettings({ theme: value }));
                   }}
                 >
                   <Icon size={14} />
@@ -745,6 +788,9 @@ function SettingsDialog() {
           </div>
         )}
 
+        <Toggle title="Mascot pop-ups" hint="The little face cheers on big moments" on={settings.peek !== false} set={(peek) => updateSettings({ peek })} />
+        <Toggle title="Less motion" hint="Turns off most animations" on={!!settings.calm} set={(calm) => updateSettings({ calm })} />
+
         {!isStandalone() && (
           <div class="set-row">
             <div>
@@ -776,7 +822,7 @@ function SettingsDialog() {
         </div>
 
         <div class="about">
-          <Logo size={36} />
+          <Logo size={44} pokeable dressed />
           <div>
             <b>WoahList v{VERSION}</b>
             <small>{update ? `v${update} is ready` : "Up to date. Updates install themselves."}</small>
