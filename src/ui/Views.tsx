@@ -1,11 +1,11 @@
 import { useMemo, useRef, useState } from "preact/hooks";
-import { Hand, Pencil, Plus, RotateCcw, UserMinus, UserPlus } from "lucide-preact";
+import { ChevronDown, Hand, Pencil, Plus, RotateCcw, UserMinus, UserPlus } from "lucide-preact";
 import { isOnline, openModal, toast, useApp } from "../core/store";
 import { go, restoreItem, saveSite } from "../core/engine";
 import { watch } from "../core/stream";
 import { sendBoop } from "../core/boop";
 import { SHELF_STATUS_INFO, colorOf, ratingLabel } from "../core/model";
-import type { Act, RoomView, MemberView } from "../core/crdt";
+import type { Act, Item, RoomView, MemberView } from "../core/crdt";
 import { ACTIVITY_FILTERS, filterActivity, type ActivityFilter } from "../core/board";
 import { prettyHost } from "../core/search";
 import { sfx } from "../core/sfx";
@@ -251,7 +251,7 @@ export function People({ tag, view, compact = false }: { tag: string; view: Room
           </button>
         </div>
       )}
-      {!compact && tab === "stats" ? <StatsPanel view={view} /> : <Members tag={tag} view={view} compact={compact} />}
+      {!compact && tab === "stats" ? <StatsPanel tag={tag} view={view} /> : <Members tag={tag} view={view} compact={compact} />}
     </div>
   );
 }
@@ -268,16 +268,22 @@ function Members({ tag, view, compact }: { tag: string; view: RoomView; compact:
   const on = (m: MemberView) => m.pub === me?.pub || isOnline(presence?.[m.pub], t);
   const online = members.filter(on);
   const offline = members.filter((m) => !on(m));
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState<string | null>(null);
   const ratings = useMemo(() => {
-    const totals = new Map<string, { n: number; sum: number }>();
+    const totals = new Map<string, { n: number; sum: number; items: { item: Item; val: number; take?: string }[] }>();
     if (compact) return totals;
     for (const it of view.items) {
       for (const [pub, value] of Object.entries(it.ratings)) {
-        const total = totals.get(pub) ?? { n: 0, sum: 0 };
+        const total = totals.get(pub) ?? { n: 0, sum: 0, items: [] };
         total.n++;
         total.sum += value;
+        total.items.push({ item: it, val: value, take: it.takes[pub]?.text });
         totals.set(pub, total);
       }
+    }
+    for (const entry of totals.values()) {
+      entry.items.sort((a, b) => b.val - a.val || b.item.status.at - a.item.status.at || a.item.title.localeCompare(b.item.title));
     }
     return totals;
   }, [view.items, compact]);
@@ -288,6 +294,8 @@ function Members({ tag, view, compact }: { tag: string; view: RoomView; compact:
     const watchingWho = isOn && vSid ? members.find((x) => (x.pub === me?.pub ? streamSid : presence?.[x.pub]?.live?.sid) === vSid) : undefined;
     const st = ratings.get(m.pub);
     const watchable = isLive && m.pub !== me?.pub;
+    const canExpand = !compact && !!st && st.n > 0;
+    const isOpen = canExpand && expanded === m.pub;
     const inner = (
       <>
         <Avatar name={m.name} color={m.color} size={compact ? 32 : 40} online={isOn} />
@@ -316,26 +324,77 @@ function Members({ tag, view, compact }: { tag: string; view: RoomView; compact:
         </button>
       );
     }
+    const list = isOpen && st ? (showAll === m.pub ? st.items : st.items.slice(0, 6)) : [];
+    const listIds = st ? st.items.map((x) => x.item.id) : [];
     return (
-      <div key={m.pub} class={cx("person", !isOn && "is-off")}>
-        {inner}
-        {m.pub !== me?.pub && (
-          <span class="person-acts">
-            {isOn && (
-              <button class="icon-btn person-boop" {...tip(`Boop ${m.name}`)} onClick={(e) => {
-                if (sendBoop(tag, m.pub, m.name) && !reduceMotion()) e.currentTarget.closest(".person")?.querySelector(".avatar")?.animate?.(
-                  [{ transform: "none" }, { transform: "scale(.8) rotate(-12deg)" }, { transform: "scale(1.15) rotate(8deg)" }, { transform: "none" }],
-                  { duration: 420, easing: "ease-out" });
-              }}>
-                <Hand size={16} />
+      <div key={m.pub} class={cx("person-wrap", isOpen && "is-open")}>
+        <div class={cx("person", !isOn && "is-off")}>
+          {inner}
+          {(canExpand || m.pub !== me?.pub) && (
+            <span class="person-acts">
+              {canExpand && (
+                <button
+                  type="button"
+                  class={cx("icon-btn person-expand", isOpen && "is-open")}
+                  aria-expanded={isOpen}
+                  {...tip(isOpen ? "Hide ratings" : `See ${m.pub === me?.pub ? "your" : m.name + "'s"} ratings`)}
+                  onClick={() => {
+                    sfx.tap();
+                    setExpanded(isOpen ? null : m.pub);
+                  }}
+                >
+                  <ChevronDown size={16} />
+                </button>
+              )}
+              {m.pub !== me?.pub && isOn && (
+                <button class="icon-btn person-boop" {...tip(`Boop ${m.name}`)} onClick={(e) => {
+                  if (sendBoop(tag, m.pub, m.name) && !reduceMotion()) e.currentTarget.closest(".person")?.querySelector(".avatar")?.animate?.(
+                    [{ transform: "none" }, { transform: "scale(.8) rotate(-12deg)" }, { transform: "scale(1.15) rotate(8deg)" }, { transform: "none" }],
+                    { duration: 420, easing: "ease-out" });
+                }}>
+                  <Hand size={16} />
+                </button>
+              )}
+              {m.pub !== me?.pub && !compact && (
+                <button class="icon-btn" {...tip(`Remove ${m.name}`)} onClick={() => { sfx.open(); openModal({ type: "reset", pub: m.pub }); }}>
+                  <UserMinus size={16} />
+                </button>
+              )}
+            </span>
+          )}
+        </div>
+        {isOpen && st && (
+          <div class="person-ratings" role="region" aria-label={`${m.name}'s ratings`}>
+            {list.map((r) => (
+              <button
+                key={r.item.id}
+                type="button"
+                class="person-rate-row"
+                onClick={() => {
+                  sfx.open();
+                  openModal({ type: "item", id: r.item.id, ids: listIds });
+                }}
+              >
+                <RatingChip value={r.val} size="sm" />
+                <span class="person-rate-main">
+                  <b>{r.item.title}</b>
+                  {r.take && <small>“{r.take}”</small>}
+                </span>
+              </button>
+            ))}
+            {st.items.length > 6 && (
+              <button
+                type="button"
+                class="link-btn person-rate-more"
+                onClick={() => {
+                  sfx.tap();
+                  setShowAll(showAll === m.pub ? null : m.pub);
+                }}
+              >
+                {showAll === m.pub ? "Show less" : `Show all ${st.items.length} ratings`}
               </button>
             )}
-            {!compact && (
-              <button class="icon-btn" {...tip(`Remove ${m.name}`)} onClick={() => { sfx.open(); openModal({ type: "reset", pub: m.pub }); }}>
-                <UserMinus size={16} />
-              </button>
-            )}
-          </span>
+          </div>
         )}
       </div>
     );

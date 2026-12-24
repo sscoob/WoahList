@@ -964,7 +964,7 @@ const SHORTCUTS: [string[], string][] = [
   [["W", "R", "B"], "Switch between Watchlist, Readlist and Bucketlist"],
   [["5 – 8"], "Jump to Live, Sites, Activity, People"],
   [["[", "]"], "Switch between your shared lists"],
-  [["F", "M"], "Full screen or mute while watching a stream"],
+  [["F", "M"], "Full screen or mute stream · M mutes voice chat"],
   [["?"], "Open this shortcuts list"],
   [["Esc"], "Close any dialog, panel or selection"],
 ];

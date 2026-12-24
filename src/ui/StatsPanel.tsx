@@ -1,13 +1,14 @@
 import { useMemo } from "preact/hooks";
-import { Award, Flame, Scale, Sparkles, Trophy, Zap } from "lucide-preact";
+import { Award, BarChart3, Flame, Scale, Sparkles, Trophy, Zap } from "lucide-preact";
 import type { RoomView } from "../core/crdt";
+import { go } from "../core/engine";
 import { catOf, colorOf, fmtRating } from "../core/model";
 import { sfx } from "../core/sfx";
 import { computeRoomStats, type MemberStat } from "../core/stats";
-import { openModal, useApp } from "../core/store";
+import { channelFor, openModal, useApp } from "../core/store";
 import { Avatar, BucketIcon, Empty, KindIcon, RatingChip, cx } from "./common";
 
-export function StatsPanel({ view }: { view: RoomView }) {
+export function StatsPanel({ tag, view }: { tag: string; view: RoomView }) {
   const myPub = useApp((s) => s.me?.pub);
   const stats = useMemo(() => computeRoomStats(view, myPub), [view, myPub]);
 
@@ -67,6 +68,7 @@ export function StatsPanel({ view }: { view: RoomView }) {
 
   const topCats = stats.categoryCounts.slice(0, 5);
   const maxCat = topCats[0]?.count ?? 1;
+  const maxTier = Math.max(1, ...stats.ratingTiers.map((t) => t.count));
 
   return (
     <div class="stats-panel">
@@ -205,8 +207,60 @@ export function StatsPanel({ view }: { view: RoomView }) {
         </section>
       )}
 
-      {topCats.length > 0 && (
+      {stats.ratingTiers.some((t) => t.count > 0) && (
         <section class="stats-card" style={{ "--i": 5 }}>
+          <div class="stats-head">
+            <h3>Rating spread</h3>
+            <BarChart3 size={15} class="muted" />
+          </div>
+          <div class="cat-bars">
+            {stats.ratingTiers.map((t) => (
+              <div key={t.key} class={cx("cat-row tier-row", t.key === "woah" && "is-woah", t.key === "rough" && "is-rough")}>
+                <span class="cat-label">
+                  <span>{t.label}</span>
+                </span>
+                <div class="stats-bar">
+                  <div class="stats-bar-fill" style={{ width: `${t.count ? Math.max(4, Math.round((t.count / maxTier) * 100)) : 0}%` }} />
+                </div>
+                <span class="cat-count">{t.count}</span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {stats.shelfProgress.length > 0 && (
+        <section class="stats-card" style={{ "--i": 6 }}>
+          <div class="stats-head">
+            <h3>Shelf progress</h3>
+            <span class="muted small">Tap to open</span>
+          </div>
+          <div class="shelf-prog-list">
+            {stats.shelfProgress.map((s) => (
+              <button
+                key={s.shelf}
+                type="button"
+                class="shelf-prog-row"
+                onClick={() => {
+                  sfx.tap();
+                  go(tag, channelFor(s.shelf, s.done > 0 ? "done" : "next"));
+                }}
+              >
+                <div class="shelf-prog-top">
+                  <b>{s.label}</b>
+                  <span>{s.done} / {s.total} · {s.pct}%</span>
+                </div>
+                <div class="stats-bar">
+                  <div class="stats-bar-fill" style={{ width: `${s.pct}%` }} />
+                </div>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {topCats.length > 0 && (
+        <section class="stats-card" style={{ "--i": 7 }}>
           <div class="stats-head">
             <h3>What’s on your lists</h3>
             <span class="muted small">{stats.totalItems} total</span>

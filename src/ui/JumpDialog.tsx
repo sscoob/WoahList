@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { ArrowRight, Keyboard, KeyRound, Moon, Plus, ScreenShare, Search, Sparkles, Sun, UserPlus, X } from "lucide-preact";
+import { ArrowRight, Keyboard, KeyRound, Mic, MicOff, Moon, Phone, PhoneOff, Plus, ScreenShare, Search, Sparkles, Sun, UserPlus, X } from "lucide-preact";
 import { channelFor, closeModal, openModal, TOGETHER, useApp, type Channel } from "../core/store";
 import { go, updateSettings } from "../core/engine";
+import { canTalk, joinVoice, leaveVoice, toggleMute } from "../core/voice";
 import { quickSearchItems } from "../core/board";
 import { BUCKET_CAT_LABEL, CAT_LABEL, SHELF_LABEL, SHELF_STATUS_INFO, SHELVES, STATUSES, catOf, shelfOf } from "../core/model";
 import { resolveTheme } from "../core/theme";
@@ -26,6 +27,7 @@ export function JumpDialog() {
   const view = useApp((s) => (s.active ? s.views[s.active] : undefined));
   const order = useApp((s) => s.order);
   const views = useApp((s) => s.views);
+  const voice = useApp((s) => s.voice);
   const theme = useApp((s) => s.settings.theme ?? "dark");
   const [q, setQ] = useState("");
   const [cursor, setCursor] = useState(0);
@@ -33,6 +35,7 @@ export function JumpDialog() {
   const listRef = useRef<HTMLDivElement>(null);
 
   const query = q.trim().toLowerCase();
+  const terms = useMemo(() => query.split(/\s+/).filter(Boolean), [query]);
   const dark = resolveTheme(theme, typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: light)").matches) === "dark";
 
   const rows = useMemo<JumpRow[]>(() => {
@@ -98,7 +101,7 @@ export function JumpDialog() {
         channels.push({ ch, title: lbl, sub: "Together", keys: `${lbl} together`.toLowerCase() });
       }
       for (const entry of channels) {
-        if (!entry.keys.includes(query)) continue;
+        if (!terms.every((t) => entry.keys.includes(t))) continue;
         out.push({
           key: "ch:" + entry.ch,
           section: "Tabs",
@@ -113,7 +116,48 @@ export function JumpDialog() {
       }
     }
 
+    const inHere = voice?.tag === tag;
     const actions: { key: string; title: string; sub: string; keys: string; icon: typeof Plus; run: () => void }[] = [
+      ...(canTalk()
+        ? inHere
+          ? [
+              {
+                key: "act:vmute",
+                title: voice.muted ? "Unmute microphone" : "Mute microphone",
+                sub: "Voice chat · Shortcut M",
+                keys: "voice call mic mute unmute audio talk",
+                icon: voice.muted ? Mic : MicOff,
+                run: () => {
+                  toggleMute();
+                  closeModal();
+                },
+              },
+              {
+                key: "act:vleave",
+                title: "Leave voice chat",
+                sub: "Disconnect from the current call",
+                keys: "leave voice call hang up disconnect",
+                icon: PhoneOff,
+                run: () => {
+                  leaveVoice();
+                  closeModal();
+                },
+              },
+            ]
+          : [
+              {
+                key: "act:voice",
+                title: "Join voice chat",
+                sub: "Talk with friends in this list",
+                keys: "voice chat call mic talk audio join start",
+                icon: Phone,
+                run: () => {
+                  closeModal();
+                  void joinVoice(tag);
+                },
+              },
+            ]
+        : []),
       {
         key: "act:reset",
         title: "Reset invite link",
@@ -195,12 +239,13 @@ export function JumpDialog() {
     ];
 
     for (const act of actions) {
-      if (query && !act.title.toLowerCase().includes(query) && !act.keys.includes(query)) continue;
+      const hay = `${act.title.toLowerCase()} ${act.keys}`;
+      if (terms.length && !terms.every((t) => hay.includes(t))) continue;
       out.push({ key: act.key, section: "Actions", title: act.title, sub: act.sub, icon: act.icon, run: act.run });
     }
 
     return out;
-  }, [tag, view, order, views, query, dark]);
+  }, [tag, view, order, views, query, terms, dark, voice?.tag, voice?.muted]);
 
   useEffect(() => {
     setCursor(0);

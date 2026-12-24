@@ -1,6 +1,6 @@
 // Pure crew statistics and taste match calculation from a derived RoomView.
-import { CATS, CAT_LABEL, catOf, type Cat } from "./model";
-import type { Item, MemberView, RoomView } from "./crdt";
+import { CATS, CAT_LABEL, SHELVES, SHELF_LABEL, STATUSES, catOf, type Cat, type Shelf } from "./model";
+import { shelfItems, type Item, type MemberView, type RoomView } from "./crdt";
 
 export interface CategoryCount {
   cat: Cat | "bucket";
@@ -36,12 +36,29 @@ export interface ControversialItem {
   max: number;
 }
 
+export interface RatingTier {
+  key: "woah" | "great" | "good" | "meh" | "rough";
+  label: string;
+  count: number;
+  pct: number;
+}
+
+export interface ShelfProgress {
+  shelf: Shelf;
+  label: string;
+  total: number;
+  done: number;
+  pct: number;
+}
+
 export interface RoomStats {
   totalItems: number;
   finishedCount: number;
   totalRatings: number;
   groupAvg: number | null;
   categoryCounts: CategoryCount[];
+  ratingTiers: RatingTier[];
+  shelfProgress: ShelfProgress[];
   awards: RoomAwards;
   tasteMatches: TasteMatch[];
   mostControversial: ControversialItem | null;
@@ -60,6 +77,7 @@ export function computeRoomStats(view: RoomView, myPub?: string): RoomStats {
 
   let totalRatings = 0;
   let ratingSum = 0;
+  const tierCounts = { woah: 0, great: 0, good: 0, meh: 0, rough: 0 };
   const catMap = new Map<CategoryCount["cat"], number>();
   const rated = new Map<string, Item[]>();
 
@@ -72,10 +90,45 @@ export function computeRoomStats(view: RoomView, myPub?: string): RoomStats {
       rated.set(pub, list);
       totalRatings++;
       ratingSum += val;
+      if (val === 11) tierCounts.woah++;
+      else if (val >= 8) tierCounts.great++;
+      else if (val >= 4) tierCounts.good++;
+      else if (val >= 0) tierCounts.meh++;
+      else tierCounts.rough++;
     }
   }
 
   const groupAvg = totalRatings > 0 ? ratingSum / totalRatings : null;
+
+  const ratingTiers: RatingTier[] = (
+    [
+      ["woah", "11 · WOAH"],
+      ["great", "8–10 · Great"],
+      ["good", "4–7 · Good"],
+      ["meh", "0–3 · Meh"],
+      ["rough", "< 0 · Rough"],
+    ] as const
+  ).map(([key, label]) => ({
+    key,
+    label,
+    count: tierCounts[key],
+    pct: totalRatings > 0 ? Math.round((tierCounts[key] / totalRatings) * 100) : 0,
+  }));
+
+  const shelfProgress: ShelfProgress[] = [];
+  for (const shelf of SHELVES) {
+    const groups = shelfItems(view, shelf);
+    const total = STATUSES.reduce((n, st) => n + groups[st].length, 0);
+    if (!total) continue;
+    const done = groups.done.length;
+    shelfProgress.push({
+      shelf,
+      label: SHELF_LABEL[shelf],
+      total,
+      done,
+      pct: Math.round((done / total) * 100),
+    });
+  }
 
   const categories: CategoryCount["cat"][] = [...CATS, "bucket"];
   const categoryCounts: CategoryCount[] = [...catMap.entries()]
@@ -210,6 +263,8 @@ export function computeRoomStats(view: RoomView, myPub?: string): RoomStats {
     totalRatings,
     groupAvg,
     categoryCounts,
+    ratingTiers,
+    shelfProgress,
     awards: {
       toughestCritic,
       hypeMachine,

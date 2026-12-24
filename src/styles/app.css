@@ -3699,6 +3699,71 @@ button.side-cat:hover {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.person-wrap {
+  display: flex;
+  flex-direction: column;
+}
+.person-expand svg {
+  transition: transform var(--t-fast) var(--ease);
+}
+.person-expand.is-open svg {
+  transform: rotate(180deg);
+}
+.person-ratings {
+  margin: 2px 6px 8px 54px;
+  padding: 6px;
+  border-radius: 10px;
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: fade-up 0.2s var(--ease) both;
+}
+.person-rate-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  text-align: left;
+  width: 100%;
+  transition: background var(--t-fast);
+}
+.person-rate-row:hover {
+  background: var(--hover);
+}
+.person-rate-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.person-rate-main b {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.person-rate-main small {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.person-rate-more {
+  align-self: flex-start;
+  margin: 4px 8px 2px;
+  font-size: 12px;
+}
+@media (max-width: 520px) {
+  .person-ratings {
+    margin-left: 12px;
+  }
+}
 .people--compact .side-cat:first-child {
   padding-top: 4px;
 }
@@ -3987,6 +4052,55 @@ button.side-cat:hover {
   font-weight: 600;
   color: var(--muted);
   text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.tier-row.is-woah .cat-label {
+  color: var(--accent);
+  font-weight: 600;
+}
+.tier-row.is-woah .stats-bar-fill {
+  background: var(--accent);
+}
+.tier-row.is-rough .stats-bar-fill {
+  background: var(--danger);
+  opacity: 0.75;
+}
+.shelf-prog-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.shelf-prog-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--bg-elev-2);
+  border: 1px solid var(--line);
+  text-align: left;
+  width: 100%;
+  transition:
+    background var(--t-fast),
+    border-color var(--t-fast);
+}
+.shelf-prog-row:hover {
+  background: var(--hover);
+  border-color: var(--line-strong);
+}
+.shelf-prog-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.shelf-prog-top b {
+  font-size: 13px;
+  font-weight: 600;
+}
+.shelf-prog-top span {
+  font-size: 12px;
+  color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
 @media (max-width: 520px) {

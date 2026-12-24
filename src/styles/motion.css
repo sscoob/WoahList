@@ -380,7 +380,11 @@ html.is-revealing::view-transition-new(root) {
   .person-acts .icon-btn {
     opacity: 0;
   }
+  .person-acts .person-expand {
+    opacity: 0.65;
+  }
   .person:hover .person-acts .icon-btn,
+  .person-acts .person-expand.is-open,
   .person-acts .icon-btn:focus-visible {
     opacity: 1;
   }

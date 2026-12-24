@@ -58,6 +58,25 @@ describe("quickSearchItems (Quick Jump across all 3 shelves)", () => {
     expect(quickSearchItems(view, "2010").map((i) => i.id)).toEqual(["m1"]);
   });
 
+  it("supports multi-word queries across shelf, category, year, status, and hot takes", () => {
+    const win = new Map<string, Winner>([
+      ["m:p1", { v: { name: "Alex", color: 0, since: 1 }, t: 1, by: "p1" }],
+      ["i:m1", { v: { title: "Inception", kind: "movie", year: 2010, by: "p1", at: 100 }, t: 100, by: "p1" }],
+      ["s:m1", { v: { st: "done", at: 200, q: 100 }, t: 200, by: "p1" }],
+      ["n:m1:p1", { v: "Mind bending ending", t: 210, by: "p1" }],
+      ["i:r1", { v: { title: "Solo Leveling", kind: "book", fmt: "manhwa", year: 2018, by: "p1", at: 110 }, t: 110, by: "p1" }],
+      ["s:r1", { v: { st: "watching", at: 300, q: 110 }, t: 300, by: "p1" }],
+      ["i:b1", { v: { title: "Try ramen in Tokyo", kind: "other", bucket: true, bcat: "food", sub: "Shinjuku", by: "p1", at: 120 }, t: 120, by: "p1" }],
+      ["s:b1", { v: { st: "next", at: 250, q: 120 }, t: 250, by: "p1" }],
+    ]);
+    const view = deriveView(win);
+    expect(quickSearchItems(view, "movie 2010").map((i) => i.id)).toEqual(["m1"]);
+    expect(quickSearchItems(view, "bucket food").map((i) => i.id)).toEqual(["b1"]);
+    expect(quickSearchItems(view, "readlist reading").map((i) => i.id)).toEqual(["r1"]);
+    expect(quickSearchItems(view, "mind bending").map((i) => i.id)).toEqual(["m1"]);
+    expect(quickSearchItems(view, "movie 2018")).toEqual([]);
+  });
+
   it("ranks exact and prefix title matches ahead of substring matches", () => {
     const win = new Map<string, Winner>([
       ["i:a", { v: { title: "The Solo Quest", kind: "movie", by: "p1", at: 300 }, t: 300, by: "p1" }],

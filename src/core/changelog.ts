@@ -1,6 +1,16 @@
 // Newest first. The first note of the current version shows in the "Updated" toast.
 export const CHANGELOG: { version: string; date: string; notes: string[] }[] = [
   {
+    version: "1.3.0",
+    date: "2026-12-25",
+    notes: [
+      "See any friend's ratings and hot takes right inside People — tap the arrow on a member to expand their list.",
+      "Crew stats now show your rating spread (from WOAH 11s to rough picks) plus Watchlist, Readlist and Bucketlist progress.",
+      "Quick jump (Ctrl+P or G) now supports multi-word searches (like “anime 2024” or “bucket food”) and lets you join, mute or leave voice chat.",
+      "Press M anywhere to mute or unmute your mic during a voice call.",
+    ],
+  },
+  {
     version: "1.2.0",
     date: "2026-12-24",
     notes: [

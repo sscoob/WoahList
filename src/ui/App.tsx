@@ -1,8 +1,9 @@
 import { Component, type ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ArrowUp, Menu, PanelRight, Plus, ScreenShare, ScreenShareOff, Search, UserPlus, Sparkles, WifiOff, X } from "lucide-preact";
-import { app, channelFor, isBoardChannel, shelfOfChannel, statusOfChannel, TOGETHER, dismissToast, openModal, useApp, type Channel, type Toast } from "../core/store";
+import { app, channelFor, isBoardChannel, shelfOfChannel, statusOfChannel, TOGETHER, dismissToast, openModal, toast, useApp, type Channel, type Toast } from "../core/store";
 import { cancelParty, go, togglePartyReady } from "../core/engine";
+import { toggleMute } from "../core/voice";
 import { activeParty } from "../core/party";
 import { applyUpdate } from "../core/update";
 import { isLink } from "../core/search";
@@ -170,6 +171,10 @@ function Shell() {
           e.preventDefault();
           sfx.tap();
           go(s.active, channelFor(shelfOfChannel(s.channel) === "bucket" ? "watch" : "bucket", statusOfChannel(s.channel)));
+        } else if (k === "m" && !e.repeat && s.voice && !s.viewing) {
+          e.preventDefault();
+          toggleMute();
+          toast(app.get().voice?.muted ? "Mic muted" : "Mic unmuted", { ms: 1800 });
         } else if (/^[1-8]$/.test(e.key)) {
           const i = Number(e.key) - 1;
           const nextCh = i < 4 ? channelFor(shelfOfChannel(s.channel), STATUSES[i]) : TOGETHER[i - 4];

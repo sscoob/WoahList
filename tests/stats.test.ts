@@ -51,6 +51,44 @@ describe("computeRoomStats", () => {
     expect(s.tasteMatches).toEqual([]);
     expect(s.mostControversial).toBeNull();
     expect(s.hallOfFame).toEqual([]);
+    expect(s.ratingTiers.every((t) => t.count === 0 && t.pct === 0)).toBe(true);
+    expect(s.shelfProgress).toEqual([]);
+  });
+
+  it("computes rating tiers and per-shelf completion progress", () => {
+    const view = buildRoom([
+      [
+        A,
+        {
+          [`m:${A}`]: { v: member("Alex", 0), t: 1 },
+          "i:watch1": { v: item("Peak Film", "movie", 1000), t: 1 },
+          "s:watch1": { v: status("done", 1000), t: 1 },
+          [`r:watch1:${A}`]: { v: 11, t: 2 },
+          "i:watch2": { v: item("Good Show", "show", 1100), t: 1 },
+          "s:watch2": { v: status("next", 1100), t: 1 },
+          [`r:watch2:${A}`]: { v: 6, t: 2 },
+          "i:read01": { v: item("Great Manga", "book", 1200, "manga"), t: 1 },
+          "s:read01": { v: status("done", 1200), t: 1 },
+          [`r:read01:${A}`]: { v: 9, t: 2 },
+          "i:buck01": { v: { ...item("Skydive", "other", 1300), bucket: true }, t: 1 },
+          "s:buck01": { v: status("backlog", 1300), t: 1 },
+          [`r:buck01:${A}`]: { v: -3, t: 2 },
+        },
+      ],
+    ]);
+    const s = computeRoomStats(view, A);
+    expect(s.ratingTiers.map((t) => [t.key, t.count, t.pct])).toEqual([
+      ["woah", 1, 25],
+      ["great", 1, 25],
+      ["good", 1, 25],
+      ["meh", 0, 0],
+      ["rough", 1, 25],
+    ]);
+    expect(s.shelfProgress).toEqual([
+      { shelf: "watch", label: "Watchlist", total: 2, done: 1, pct: 50 },
+      { shelf: "read", label: "Readlist", total: 1, done: 1, pct: 100 },
+      { shelf: "bucket", label: "Bucketlist", total: 1, done: 0, pct: 0 },
+    ]);
   });
 
   it("handles 1 member with >= 2 ratings without pairing critic/hype awards", () => {
