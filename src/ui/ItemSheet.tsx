@@ -10,6 +10,8 @@ import { sfx } from "../core/sfx";
 import { Avatar, BucketIcon, copyText, Poster, RatingChip, KindIcon, cx, navigateChoices, timeAgo, tip, useActiveRect } from "./common";
 import { RatingSlider } from "./RatingSlider";
 import { moveItem, VoteButton } from "./Board";
+import { artOf, imdbOf } from "../core/art";
+import { Backdrop, TitleArt, useFlight } from "./Art";
 
 const MOODS = ["cozy", "hype", "cry", "late-night", "rewatch", "spooky", "short", "peak"];
 const BUCKET_MOODS = ["weekend", "dream", "budget", "road-trip", "summer", "group", "solo-ok", "wild"];
@@ -72,6 +74,8 @@ export function ItemSheet({ id, ids }: { id: string; ids?: string[] }) {
   const [copiedTitle, setCopiedTitle] = useState(false);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const segRef = useRef<HTMLDivElement>(null);
+  const posterRef = useRef<HTMLDivElement>(null);
+  useFlight(posterRef, id);
   const seg = useActiveRect(segRef, ".seg-btn.is-active", [item?.status.st, editing]);
   const nav = useMemo(
     () => (view ? neighborIds(ids, id, (itemId) => view.byId.has(itemId)) : { list: [], index: -1, prev: null, next: null }),
@@ -118,6 +122,7 @@ export function ItemSheet({ id, ids }: { id: string; ids?: string[] }) {
   const progBy = item.progressBy ? view.memberMap.get(item.progressBy) : undefined;
   const sites = view.sites;
   const shelf = shelfOf(item);
+  const cinema = shelf !== "bucket" && !!item.poster;
   const reading = shelf === "read";
   const isBucket = shelf === "bucket";
   const info = SHELF_STATUS_INFO[shelf];
@@ -137,12 +142,10 @@ export function ItemSheet({ id, ids }: { id: string; ids?: string[] }) {
     copyTimer.current = setTimeout(() => setCopiedTitle(false), 1500);
   };
 
-  const bgPoster = item.poster ? item.poster.replace(/["\\]/g, "\\$&") : undefined;
-
   return (
     <div class="sheet">
-      <div class={cx("sheet-hero", isBucket && "sheet-hero--bucket")}>
-        {bgPoster && !isBucket && <div class="sheet-backdrop" style={{ backgroundImage: `url("${bgPoster}")` }} />}
+      <div class={cx("sheet-hero", isBucket && "sheet-hero--bucket", cinema && "sheet-hero--art", cinema && !!imdbOf(item) && "is-wide")}>
+        {cinema && <Backdrop item={item} class="sheet-bd" />}
         <div class="sheet-top-acts">
           {nav.list.length >= 2 && (
             <div class="sheet-nav" role="group" aria-label="Browse titles">
@@ -198,7 +201,10 @@ export function ItemSheet({ id, ids }: { id: string; ids?: string[] }) {
             {item.status.st === "done" ? <Check size={24} strokeWidth={3} /> : <BucketIcon cat={item.bcat} size={22} />}
           </button>
         ) : (
-          <Poster src={item.poster} title={item.title} kind={catOf(item)} class="sheet-poster" />
+          <div class={cx("sheet-poster", item.avg !== null && item.avg >= 10 && "is-gold")} ref={posterRef}>
+            <Poster src={item.poster} sharp={artOf(item).poster} title={item.title} kind={catOf(item)} />
+            {item.avg !== null && item.avg >= 10 && <span class="foil" aria-hidden="true" />}
+          </div>
         )}
         <div class="sheet-info">
           {editing ? (
@@ -245,7 +251,7 @@ export function ItemSheet({ id, ids }: { id: string; ids?: string[] }) {
                   </>
                 )}
               </div>
-              <h2 class="sheet-title">{item.title}</h2>
+              {cinema ? <TitleArt item={item} class="sheet-title" /> : <h2 class="sheet-title">{item.title}</h2>}
               {item.sub && (
                 <p class="sheet-sub">
                   {isBucket && <MapPin size={13} style={{ display: "inline", verticalAlign: "-2px", marginRight: "4px" }} />}

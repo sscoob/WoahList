@@ -28,7 +28,7 @@ async function newUser(name, url, viewport = { width: 1360, height: 860 }) {
   const p = await (await browser.newContext({ viewport })).newPage();
   p.on("console", (m) => {
     const t = m.text();
-    if ((m.type() === "error" || t.includes("[woahlist]")) && !/WebSocket|wss:\/\/|ERR_NAME|ERR_CONNECTION|net::|favicons|Failed to load resource/i.test(t)) errors.push(`[${name}] ${t}`);
+    if ((m.type() === "error" || t.includes("[woahlist]")) && !/WebSocket|wss:\/\/|ERR_NAME|ERR_CONNECTION|net::|favicons|Failed to load resource|images\.metahub\.space/i.test(t)) errors.push(`[${name}] ${t}`);
   });
   p.on("pageerror", (e) => errors.push(`[${name}] PAGEERROR ${e.message}`));
   await p.goto(url);
@@ -69,6 +69,36 @@ try {
   await until(async () => (await b.locator(".toast", { hasText: "Boop back" }).count()) === 1, 15000, "B got the boop");
   await shot(b, "m02-boop");
   step("boop arrives");
+
+  // ---------- the picker and a friend's 11 ----------
+  await a.locator(".chan", { hasText: "Next Up" }).first().click();
+  await a.getByRole("button", { name: "Add", exact: true }).click();
+  for (const title of ["Inception", "Parasite", "Whiplash"]) {
+    await a.getByLabel("Search").fill(title);
+    await until(async () => (await a.locator(".res:not(.res--custom) .res-title", { hasText: title }).count()) >= 1, 20000, title);
+    await a.locator(".res:not(.res--custom)", { hasText: title }).first().click();
+  }
+  await a.getByRole("button", { name: /^Add 3/ }).click();
+  await b.locator(".chan", { hasText: "Next Up" }).first().click();
+  await until(async () => (await b.locator(".grid .card").count()) === 3, 30000, "B sees the titles");
+  await a.locator(".chip--pick").click();
+  await b.getByRole("button", { name: "Watch it spin" }).click({ timeout: 15000 });
+  await b.locator(".reel-head", { hasText: "Alice is spinning" }).waitFor();
+  await shot(b, "m02-spin");
+  const picked = [];
+  for (const p of [a, b]) picked.push(await p.locator(".reel [role=status]").textContent({ timeout: 15000 }));
+  if (picked[0] !== picked[1]) throw new Error(`different winners: ${picked.join(" / ")}`);
+  await b.keyboard.press("Escape");
+  step(`both saw the same spin (${picked[0]})`);
+  await a.getByRole("button", { name: "Details" }).last().click();
+  await a.locator(".rate-track").focus();
+  await a.keyboard.press("End");
+  await b.locator(".woah-text", { hasText: "Alice gave" }).waitFor({ timeout: 20000 });
+  await b.waitForTimeout(400);
+  await shot(b, "m02-woah");
+  await until(async () => (await b.locator(".woah").count()) === 0 && (await a.locator(".woah").count()) === 0, 8000, "WOAH goes away by itself");
+  await a.keyboard.press("Escape");
+  step("a friend's 11 fills the screen, then leaves");
 
   // ---------- voice ----------
   await live(a);
@@ -155,7 +185,7 @@ try {
   step("the new link works");
 
   if (errors.length) throw new Error("console errors:\n" + errors.join("\n"));
-  console.log("PASS: reset, voice, boop and viewer quality");
+  console.log("PASS: reset, voice, boop, shared picker, WOAH and viewer quality");
 } catch (e) {
   console.error("FAIL:", e.message);
   for (const [i, ctx] of browser.contexts().entries()) await shot(ctx.pages()[0], "fail-" + i).catch(() => {});

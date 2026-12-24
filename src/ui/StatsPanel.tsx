@@ -6,7 +6,8 @@ import { catOf, colorOf, fmtRating } from "../core/model";
 import { sfx } from "../core/sfx";
 import { computeRoomStats, type MemberStat } from "../core/stats";
 import { channelFor, openModal, useApp } from "../core/store";
-import { Avatar, BucketIcon, Empty, KindIcon, RatingChip, cx } from "./common";
+import { RecapButton } from "./Recap";
+import { Avatar, BucketIcon, CountUp, Empty, Poster, KindIcon, RatingChip, cx } from "./common";
 
 export function StatsPanel({ tag, view }: { tag: string; view: RoomView }) {
   const myPub = useApp((s) => s.me?.pub);
@@ -72,21 +73,22 @@ export function StatsPanel({ tag, view }: { tag: string; view: RoomView }) {
 
   return (
     <div class="stats-panel">
+      <RecapButton view={view} onOpen={() => { sfx.open(); openModal({ type: "recap" }); }} />
       <div class="stats-overview" style={{ "--i": 0 }}>
         <div class="stat-tile">
-          <b>{stats.totalItems}</b>
+          <b><CountUp to={stats.totalItems} /></b>
           <span>{stats.totalItems === 1 ? "Item" : "Items"}</span>
         </div>
         <div class="stat-tile">
-          <b>{stats.finishedCount}</b>
+          <b><CountUp to={stats.finishedCount} delay={60} /></b>
           <span>Finished</span>
         </div>
         <div class="stat-tile">
-          <b>{stats.totalRatings}</b>
+          <b><CountUp to={stats.totalRatings} delay={120} /></b>
           <span>Ratings</span>
         </div>
         <div class="stat-tile stat-tile--accent">
-          <b>{stats.groupAvg !== null ? fmtRating(Math.round(stats.groupAvg * 10) / 10) : "—"}</b>
+          <b>{stats.groupAvg !== null ? <CountUp to={Math.round(stats.groupAvg * 10) / 10} digits={Number.isInteger(Math.round(stats.groupAvg * 10) / 10) ? 0 : 1} delay={180} /> : "—"}</b>
           <span>Crew avg</span>
         </div>
       </div>
@@ -116,7 +118,7 @@ export function StatsPanel({ tag, view }: { tag: string; view: RoomView }) {
                     </div>
                     <span class="match-score">
                       <small class="muted">{m.shared} shared</small>
-                      <b>{m.pct}%</b>
+                      <b><CountUp to={m.pct} />%</b>
                     </span>
                   </div>
                   <div class="stats-bar">
@@ -164,18 +166,18 @@ export function StatsPanel({ tag, view }: { tag: string; view: RoomView }) {
             <h3>Hall of fame</h3>
             <Trophy size={15} class="stats-amber" />
           </div>
-          <div class="stats-items">
+          <div class={`fame fame--${stats.hallOfFame.length}`}>
             {stats.hallOfFame.map((item, idx) => (
-              <button key={item.id} class="stats-item" onClick={() => openItem(item.id)}>
-                <span class={cx("stats-rank", idx === 0 && "is-top")}>#{idx + 1}</span>
-                <span class="stats-item-main">
-                  <b>{item.title}</b>
-                  <small>
-                    {item.bucket ? <BucketIcon cat={item.bcat} size={12} /> : <KindIcon kind={catOf(item)} size={12} />}
-                    <span>{item.year ?? ""}</span>
-                  </small>
+              <button key={item.id} class="fame-spot" style={{ "--p": idx }} onClick={() => openItem(item.id)}>
+                <span class="fame-pic">
+                  {item.bucket ? <span class="reel-goal"><BucketIcon cat={item.bcat} size={34} /></span> : <Poster src={item.poster} title={item.title} kind={catOf(item)} />}
+                  {idx === 0 && <span class="foil" aria-hidden="true" />}
                 </span>
-                <RatingChip value={item.avg} count={Object.keys(item.ratings).length} size="sm" />
+                <span class="fame-step">
+                  <i>{idx + 1}</i>
+                  <RatingChip value={item.avg} count={Object.keys(item.ratings).length} size="sm" />
+                </span>
+                <b class="fame-name">{item.title}</b>
               </button>
             ))}
           </div>

@@ -88,6 +88,21 @@ export const sfx = {
     lastTick = now;
     play([{ f: 440 * Math.pow(2, (v + 2) / 14), dur: 0.035, vol: 0.2, type: "triangle", attack: 0.002 }]);
   },
+  /** The picker stops: a low thump, then a bright chord. */
+  reveal: () =>
+    play([
+      { f: 130, to: 65, dur: 0.22, vol: 0.4, type: "sine" },
+      { f: 523, at: 0.05, dur: 0.5, vol: 0.18, type: "triangle", attack: 0.012 },
+      { f: 659, at: 0.09, dur: 0.5, vol: 0.18, type: "triangle", attack: 0.012 },
+      { f: 784, at: 0.13, dur: 0.55, vol: 0.18, type: "triangle", attack: 0.012 },
+      { f: 1175, at: 0.19, dur: 0.6, vol: 0.12, type: "sine", attack: 0.012 },
+    ]),
+  /** The next scene of the recap. */
+  scene: (n = 0) =>
+    play([
+      { f: 196 * Math.pow(2, [0, 3, 5, 7, 10, 12][n % 6] / 12), dur: 0.7, vol: 0.2, type: "sine", attack: 0.05 },
+      { f: 392 * Math.pow(2, [0, 3, 5, 7, 10, 12][n % 6] / 12), at: 0.06, dur: 0.6, vol: 0.12, type: "triangle", attack: 0.04 },
+    ]),
   /** 11/10. */
   woah: () =>
     play([

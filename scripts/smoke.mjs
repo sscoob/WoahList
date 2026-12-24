@@ -24,7 +24,7 @@ try {
   const ctx = await browser.newContext({ viewport: { width: 1360, height: 860 } });
   const page = await ctx.newPage();
   page.on("pageerror", (e) => errors.push(e.message));
-  page.on("console", (m) => m.type() === "error" && !/WebSocket|wss:|net::|favicons|Failed to load resource/.test(m.text()) && errors.push(m.text()));
+  page.on("console", (m) => m.type() === "error" && !/WebSocket|wss:|net::|favicons|Failed to load resource|images\.metahub\.space/.test(m.text()) && errors.push(m.text()));
   await page.goto(BASE);
   await page.getByPlaceholder("Your name").fill("Sam");
   await page.getByRole("button", { name: /Let's go/ }).click();

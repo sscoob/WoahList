@@ -295,7 +295,7 @@ html.is-revealing::view-transition-new(root) {
   pointer-events: none;
   transition: opacity 0.3s;
 }
-.grid .card:not(.is-dragging, .is-spot) .card-hit:not(:active) .card-poster.is-tilting {
+.grid .card:not(.is-dragging) .card-hit:not(:active) .card-poster.is-tilting {
   transform: perspective(700px) translateY(-4px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
   transition:
     transform 0.12s ease-out,

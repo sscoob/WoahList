@@ -149,12 +149,14 @@ export type Modal =
   | { type: "golive" }
   | { type: "shortcuts" }
   | { type: "reset"; pub?: string; done?: { tag: string; removed: number } }
-  | { type: "helper" };
+  | { type: "helper" }
+  /** The picker: a strip of posters that stops on `win`. The same seed gives friends the same spin. */
+  | { type: "reel"; ids: string[]; win: string; seed: number; shelf: Shelf; all?: string[]; by?: string }
+  | { type: "recap" };
 
 export interface Toast {
   id: number;
   text: string;
-  forItem?: string;
   kind?: "ok" | "error" | "info";
   action?: { label: string; run: () => void };
   ms?: number;

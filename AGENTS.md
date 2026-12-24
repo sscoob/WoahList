@@ -25,6 +25,7 @@ Live: https://sscoob.github.io/WoahList/ · Repo: github.com/sscoob/WoahList · 
 - `src/core/voice.ts` voice chat: audio mesh per list (max 8), signals `v*` over kind 25078, who is in the call = presence `vc`/`vm`. `rtc.ts` shared WebRTC helpers + the optional per-list TURN helper (register key `turn`).
 - `src/core/move.ts` + `resetInvite`/`followMove` in `engine.ts`: "Reset invite link". A reset makes a NEW secret and list, then leaves a signed note in the old one (kind 30078, `d` = `wl:<old tag>:move`) with the new code sealed per kept member. Order matters: upload the new list, publish the note, only then swap locally. Never write other people's `r/n/v/m` registers.
 - `src/core/mascot.ts` moods (`react`, `cheer`, `boop`; every sound in `sfx.ts` has a face) and `src/ui/Logo.tsx` the drawing + pop-up. `src/styles/motion.css` all extra motion. New JS animations must check `reduceMotion()` (it includes the "Less motion" setting).
+- Cinema (v1.4.0), look in `src/styles/cinema.css`: `src/core/art.ts` + `src/ui/Art.tsx` wide pictures, title logos and the poster that flies between a card and its details (nothing stored, everything comes from the IMDb id). `src/ui/Billboard.tsx` big picture on Next Up/Watching. `src/core/spin.ts` + `src/ui/Reel.tsx` the picker wheel (signal `spin` with a seed, so friends see the same spin). `src/ui/Woah.tsx` the full-screen 11. `src/core/recap.ts` + `src/ui/Recap.tsx` + `src/ui/recapCard.ts` the year recap and its picture. `src/ui/fx.ts` canvas confetti.
 - `src/ui/**` Preact components, `src/styles/**` CSS. `scripts/` brand renderer and browser tests (system Edge via playwright-core).
 
 ## Gotchas
@@ -32,9 +33,11 @@ Live: https://sscoob.github.io/WoahList/ · Repo: github.com/sscoob/WoahList · 
 - Preact 11: numeric inline styles get no `px`. Always write units: `style={{ width: \`${n}px\` }}`.
 - Never edit code containing backslashes through shell heredocs; use file edit tools.
 - Same profile on two devices shares one set of relay events. A device must not publish a list before its stored data arrived (`loaded` gate in `engine.ts`), or it can replace the other device's copy.
+- Picture host `images.metahub.space`: `background/*`, `logo/*` and `poster/medium` may be drawn on a canvas, `poster/small` may not (broken CORS header). `background/medium` is about 1 MB: only load it on big screens.
+- Text inside a dialog that sits on a picture must use the dark colors in both themes (list at the top of `cinema.css`).
 - Test screenshots go to `.e2e/` (gitignored).
 - Screen capture: browsers start captures pre-shrunk (often 1280x720). `fitCapture` asks for the real size first (`resizeMode: "none"`), then scales with both width and height caps so the shape is kept.
-- `scripts/social-test.mjs` reset link, voice, boops and viewer quality with a fake microphone and screen.
+- `scripts/social-test.mjs` reset link, voice, boops, the shared picker, a friend's 11 and viewer quality with a fake microphone and screen.
 - `scripts/stream-perf.mjs` captures the REAL desktop in visible Edge windows (saves no screenshots). Run it only when nobody is using the screen.
 - Search sources must send CORS headers (browser fetch). IMDb's own suggestion API does NOT; Cinemeta does. Check with `curl -H "Origin: https://sscoob.github.io" -D -` before adding a source.
 - AniList allows only a few searches a minute (429). `anilist()` retries once, then falls back to Kitsu. Keep the search debounce (400 ms) and the 5-minute result cache.

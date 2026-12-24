@@ -11,6 +11,7 @@ import "./core/stream";
 import "./core/voice";
 import "./core/boop";
 import "./styles/motion.css";
+import "./styles/cinema.css";
 import { initMascot } from "./core/mascot";
 
 initInstall();

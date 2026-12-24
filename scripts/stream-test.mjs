@@ -20,7 +20,7 @@ function watchConsole(page, who) {
   page.on("console", (m) => {
     if (m.type() !== "error" && m.type() !== "warning") return;
     const t = m.text();
-    if (/WebSocket|wss:\/\/|ERR_NAME|ERR_CONNECTION|net::|favicons|Failed to load resource/i.test(t)) return;
+    if (/WebSocket|wss:\/\/|ERR_NAME|ERR_CONNECTION|net::|favicons|Failed to load resource|images\.metahub\.space/i.test(t)) return;
     if (m.type() === "warning" && !t.includes("[woahlist]")) return;
     errors.push(`[${who}] ${t}`);
   });

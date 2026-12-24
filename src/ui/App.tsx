@@ -7,7 +7,7 @@ import { toggleMute } from "../core/voice";
 import { activeParty } from "../core/party";
 import { applyUpdate } from "../core/update";
 import { isLink } from "../core/search";
-import { SHELVES, SHELF_STATUS_INFO, STATUSES } from "../core/model";
+import { RATING_MAX, SHELVES, SHELF_STATUS_INFO, STATUSES } from "../core/model";
 import { sfx } from "../core/sfx";
 import { Rail } from "./Rail";
 import { Sidebar, CHANNEL_ICON, channelLabel } from "./Sidebar";
@@ -19,6 +19,7 @@ import { canStream, stopStream } from "../core/stream";
 import { Onboarding } from "./Onboarding";
 import { Logo, MascotPeek } from "./Logo";
 import { VoiceBar } from "./Voice";
+import { WoahMoment, woahMoment } from "./Woah";
 import { Avatar, Empty, TooltipHost, clearTip, cx, tip, useNow } from "./common";
 
 export function App() {
@@ -27,9 +28,10 @@ export function App() {
   return (
     <Guard>
       {boot === "loading" ? <div class="splash"><Logo size={84} mood="curious" track={false} /></div> : boot === "onboard" ? <Onboarding /> : <Shell />}
-      <ModalHost key={active ?? "home"}><Toasts inSheet /></ModalHost>
+      <ModalHost key={active ?? "home"} />
       <Toasts />
       <MascotPeek />
+      <WoahMoment />
       <TooltipHost />
     </Guard>
   );
@@ -600,19 +602,22 @@ function useNotifySound() {
       seen.current.t = top.t;
       if (top.by !== me && Date.now() - lastPing.current > 4000 && Date.now() - top.t < 60_000) {
         lastPing.current = Date.now();
-        sfx.notify();
+        // A friend's 11 deserves the whole screen, but never on top of something you're doing.
+        const s = app.get();
+        if (top.type === "rated" && top.rating === RATING_MAX && !s.modal && !s.viewing) {
+          sfx.woah();
+          woahMoment(`${s.views[tag!]?.memberMap.get(top.by)?.name ?? "Someone"} gave ${top.title} an 11`);
+        } else sfx.notify();
       }
     }
   }, [top, tag, synced]);
 }
 
-function Toasts({ inSheet = false }: { inSheet?: boolean }) {
+function Toasts() {
   const toasts = useApp((s) => s.toasts);
-  const itemId = useApp((s) => s.modal?.type === "item" ? s.modal.id : null);
-  const visible = toasts.filter((t) => inSheet ? t.forItem === itemId : t.forItem !== itemId);
   return (
-    <div class={inSheet ? "sheet-toasts" : "toasts"} aria-live="polite">
-      {visible.map((t) => (
+    <div class="toasts" aria-live="polite">
+      {toasts.map((t) => (
         <ToastItem key={t.id} t={t} />
       ))}
     </div>
@@ -635,13 +640,13 @@ function ToastItem({ t }: { t: Toast }) {
   }, [leaving]);
   return (
     <div
-      class={cx("toast", `toast--${t.kind ?? "info"}`, t.forItem && "toast--pick", leaving && "is-leaving")}
+      class={cx("toast", `toast--${t.kind ?? "info"}`, leaving && "is-leaving")}
       onFocusIn={() => setFocused(true)}
       onFocusOut={() => setFocused(false)}
       onPointerEnter={(e) => e.pointerType === "mouse" && setHover(true)}
       onPointerLeave={(e) => e.pointerType === "mouse" && setHover(false)}
     >
-      {!t.forItem && <Logo size={24} track={false} mood={t.kind === "ok" ? "happy" : t.kind === "error" ? "dizzy" : "curious"} />}
+      <Logo size={24} track={false} mood={t.kind === "ok" ? "happy" : t.kind === "error" ? "dizzy" : "curious"} />
       <span>{t.text}</span>
       {t.action && (
         <button

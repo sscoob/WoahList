@@ -6,6 +6,7 @@ import { app, closeModal, toast, useApp } from "../core/store";
 import type { Mood } from "../core/mascot";
 import { sfx } from "../core/sfx";
 import { Logo } from "./Logo";
+import { burst, type Burst } from "./fx";
 
 export const reduceMotion = () => !!app.get().settings.calm || typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -94,7 +95,7 @@ export function BucketIcon({ cat, size = 14 }: { cat?: BucketCat; size?: number 
   return <I size={size} strokeWidth={2} />;
 }
 
-export function Poster(props: { src?: string; title: string; kind: Cat; class?: string }) {
+export function Poster(props: { src?: string; title: string; kind: Cat; class?: string; sharp?: string }) {
   const [state, setState] = useState<"loading" | "ok" | "error">(props.src ? "loading" : "error");
   const shownSrc = useRef(props.src);
   // Only reset when the picture really changes (a cached image can finish loading before effects run).
@@ -118,6 +119,10 @@ export function Poster(props: { src?: string; title: string; kind: Cat; class?: 
           onLoad={() => setState("ok")}
           onError={() => setState("error")}
         />
+      )}
+      {state === "ok" && props.sharp && props.sharp !== props.src && (
+        <img class="poster-sharp" key={props.sharp} src={props.sharp} alt="" decoding="async" referrerpolicy="no-referrer"
+          onLoad={(e) => e.currentTarget.classList.add("is-in")} onError={(e) => e.currentTarget.remove()} />
       )}
       {state !== "ok" && (
         <div class="poster-fallback" style={{ "--ph": `${hue(props.title)}` }}>
@@ -172,6 +177,8 @@ let setTipGlobal: ((t: TipState | null) => void) | null = null;
 export function tip(text: string, side: TipState["side"] = "top") {
   const show = (e: Event) => {
     if (matchMedia("(hover: none)").matches) return;
+    // A dialog that opens under a resting mouse isn't somebody pointing at a button.
+    if (e.type === "mouseenter" && !(e as MouseEvent).movementX && !(e as MouseEvent).movementY) return;
     if (e.type === "focus" && !(e.currentTarget as HTMLElement).matches(":focus-visible")) return;
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     if (side === "right") setTipGlobal?.({ text, side, x: r.right + 12, y: r.top + r.height / 2 });
@@ -231,24 +238,51 @@ export function TooltipHost() {
 }
 
 // ---------- confetti ----------
-export function confetti(x: number, y: number, count = 18) {
-  if (reduceMotion()) return;
-  const ink = document.documentElement?.dataset?.theme === "light" ? "#111113" : "#ffffff";
-  const colors = ["#ffc53d", ink, "#ffd97a", "#ff9f43"];
-  for (let i = 0; i < count; i++) {
-    const p = document.createElement("i");
-    p.className = "confetti";
-    const angle = (Math.PI * 2 * i) / count + Math.random() * 0.5;
-    const dist = 50 + Math.random() * 70;
-    p.style.left = x + "px";
-    p.style.top = y + "px";
-    p.style.background = colors[i % colors.length];
-    p.style.setProperty("--dx", Math.cos(angle) * dist + "px");
-    p.style.setProperty("--dy", Math.sin(angle) * dist - 30 + "px");
-    p.style.setProperty("--r", Math.random() * 540 - 270 + "deg");
-    document.body.appendChild(p);
-    setTimeout(() => p.remove(), 900);
+export function confetti(x: number, y: number, count = 18, how?: Burst) {
+  if (!reduceMotion()) burst(x, y, Math.round(count * 1.8), how);
+}
+
+/** A short buzz on phones that can (not iPhones). Follows the Sounds setting. */
+export function buzz(pattern: number | number[]) {
+  const s = app.get().settings;
+  if (!s.sound || reduceMotion()) return;
+  try {
+    navigator.vibrate?.(pattern);
+  } catch {
+    // Some browsers block it before the first tap.
   }
+}
+
+/** Counts up to a number when it first shows, and glides when it changes. */
+export function CountUp({ to, digits = 0, ms = 900, delay = 0 }: { to: number; digits?: number; ms?: number; delay?: number }) {
+  const [n, setN] = useState(() => (reduceMotion() ? to : 0));
+  const now = useRef(n);
+  useEffect(() => {
+    const from = now.current;
+    if (from === to) return;
+    if (reduceMotion()) {
+      now.current = to;
+      setN(to);
+      return;
+    }
+    let raf = 0;
+    const t0 = performance.now() + delay;
+    const step = (t: number) => {
+      const k = Math.min(1, Math.max(0, (t - t0) / ms));
+      now.current = k === 1 ? to : from + (to - from) * (1 - Math.pow(1 - k, 4));
+      setN(now.current);
+      if (k < 1) raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [to]);
+  const end = to.toFixed(digits);
+  return (
+    <>
+      <span aria-hidden="true">{n === to ? end : n.toFixed(digits)}</span>
+      <span class="sr-only">{end}</span>
+    </>
+  );
 }
 
 /** A little label that floats up from a button, like "+1". */

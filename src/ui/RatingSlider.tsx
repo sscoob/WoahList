@@ -4,7 +4,8 @@ import { RATING_MAX, RATING_MIN, ratingColor, ratingLabel } from "../core/model"
 import { sfx } from "../core/sfx";
 import { cheer, moodForRating } from "../core/mascot";
 import { Logo } from "./Logo";
-import { centerOf, confetti, cx } from "./common";
+import { woahMoment } from "./Woah";
+import { cx } from "./common";
 
 const SPAN = RATING_MAX - RATING_MIN;
 
@@ -43,8 +44,7 @@ export function RatingSlider({ value, onCommit }: { value: number | null; onComm
     if (v === RATING_MAX) {
       sfx.woah();
       cheer("star", "woah");
-      const c = centerOf(numRef.current);
-      confetti(c.x, c.y, 26);
+      woahMoment();
     } else if (v === RATING_MIN) {
       sfx.boo();
       cheer("shock", "crime");

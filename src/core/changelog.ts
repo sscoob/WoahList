@@ -1,6 +1,17 @@
 // Newest first. The first note of the current version shows in the "Updated" toast.
 export const CHANGELOG: { version: string; date: string; notes: string[] }[] = [
   {
+    version: "1.4.0",
+    date: "2026-12-25",
+    notes: [
+      "Big movie art everywhere: Next Up and Watching open with a giant picture, and posters fly into their details.",
+      "Pick one is now a real spinning wheel. Friends who are online can watch the same spin with you.",
+      "Your year recap is here: open Finished or Crew stats, press Play it, then save the picture for your friends.",
+      "Give something an 11 and the whole screen goes WOAH. A friend's 11 does too.",
+      "Titles with an average of 10 or more get a shiny gold card, and your top three stand on a podium.",
+    ],
+  },
+  {
     version: "1.3.0",
     date: "2026-12-25",
     notes: [

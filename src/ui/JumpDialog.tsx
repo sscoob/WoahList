@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { ArrowRight, Keyboard, KeyRound, Mic, MicOff, Moon, Phone, PhoneOff, Plus, ScreenShare, Search, Sparkles, Sun, UserPlus, X } from "lucide-preact";
-import { channelFor, closeModal, openModal, TOGETHER, useApp, type Channel } from "../core/store";
+import { ArrowRight, Clapperboard, Keyboard, KeyRound, Mic, MicOff, Moon, Phone, PhoneOff, Plus, ScreenShare, Search, Sparkles, Sun, UserPlus, X } from "lucide-preact";
+import { app, channelFor, closeModal, openModal, TOGETHER, useApp, type Channel } from "../core/store";
 import { go, updateSettings } from "../core/engine";
 import { canTalk, joinVoice, leaveVoice, toggleMute } from "../core/voice";
 import { quickSearchItems } from "../core/board";
 import { BUCKET_CAT_LABEL, CAT_LABEL, SHELF_LABEL, SHELF_STATUS_INFO, SHELVES, STATUSES, catOf, shelfOf } from "../core/model";
+import { computeRecap } from "../core/recap";
 import { resolveTheme } from "../core/theme";
 import { sfx } from "../core/sfx";
 import { BucketIcon, Poster, RatingChip, cx, tip } from "./common";
@@ -157,6 +158,21 @@ export function JumpDialog() {
                 },
               },
             ]
+        : []),
+      ...(view && computeRecap(view, app.get().me?.pub ?? "")
+        ? [
+            {
+              key: "act:recap",
+              title: "Play the year recap",
+              sub: "What we finished, loved and fought about",
+              keys: "recap year review wrapped stats story replay",
+              icon: Clapperboard,
+              run: () => {
+                sfx.open();
+                openModal({ type: "recap" });
+              },
+            },
+          ]
         : []),
       {
         key: "act:reset",

@@ -1,4 +1,3 @@
-import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Check, Copy, Download, Keyboard, KeyRound, Monitor, Moon, Share, Smartphone, Sun, Upload } from "lucide-preact";
 import { app, closeModal, toast, useApp, type Modal } from "../core/store";
@@ -31,6 +30,8 @@ import { Logo } from "./Logo";
 import { ItemSheet } from "./ItemSheet";
 import { AddDialog } from "./AddDialog";
 import { JumpDialog } from "./JumpDialog";
+import { Reel } from "./Reel";
+import { RecapStory } from "./Recap";
 import { canPromptInstall, promptInstall } from "./install";
 import { GoLiveDialog } from "./Stream";
 import { HelperDialog, ResetDialog } from "./ListTools";
@@ -40,6 +41,8 @@ function modalKey(m: Modal): string {
   switch (m.type) {
     case "item":
       return "item:" + m.id;
+    case "reel":
+      return "reel:" + m.seed;
     case "add":
       return "add:" + (m.query ?? "");
     case "join":
@@ -53,7 +56,7 @@ function modalKey(m: Modal): string {
   }
 }
 
-export function ModalHost({ children }: { children: ComponentChildren }) {
+export function ModalHost() {
   const modal = useApp((s) => s.modal);
   const [shown, setShown] = useState<Modal | null>(modal);
   const [closing, setClosing] = useState(false);
@@ -119,7 +122,8 @@ export function ModalHost({ children }: { children: ComponentChildren }) {
   }, [!!modal]);
 
   if (!shown) return null;
-  const size = shown.type === "item" ? "lg" : shown.type === "add" ? "add" : shown.type === "jump" ? "jump" : "md";
+  const full = shown.type === "reel" || shown.type === "recap";
+  const size = full ? "full" : shown.type === "item" ? "lg" : shown.type === "add" ? "add" : shown.type === "jump" ? "jump" : "md";
 
   const onTouchStart = (e: TouchEvent) => {
     swipeRef.current = null;
@@ -170,15 +174,14 @@ export function ModalHost({ children }: { children: ComponentChildren }) {
         style={dragY > 0 ? { transform: `translateY(${dragY}px)` } : undefined}
         role="dialog"
         tabIndex={-1}
-        aria-label={shown.type === "item" ? "Title details" : shown.type === "add" ? "Add titles" : shown.type === "jump" ? "Quick jump" : "WoahList"}
+        aria-label={shown.type === "item" ? "Title details" : shown.type === "add" ? "Add titles" : shown.type === "jump" ? "Quick jump" : shown.type === "reel" ? "Random pick" : shown.type === "recap" ? "Year recap" : "WoahList"}
         aria-modal="true"
         onTouchStart={onTouchStart}
         onTouchMove={onTouchMove}
         onTouchEnd={onTouchEnd}
         onTouchCancel={() => { swipeRef.current = null; setDragY(0); }}
       >
-        <div class="sheet-handle" aria-hidden="true" />
-        {shown.type === "item" && children}
+        {!full && <div class="sheet-handle" aria-hidden="true" />}
         <div class="modal-inner" key={modalKey(shown)}>
           {renderModal(shown)}
         </div>
@@ -195,6 +198,10 @@ function renderModal(m: Modal) {
       return <AddDialog initialQuery={m.query} />;
     case "jump":
       return <JumpDialog />;
+    case "reel":
+      return <Reel spin={m} />;
+    case "recap":
+      return <RecapStory />;
     case "create":
       return <CreateJoin />;
     case "join":

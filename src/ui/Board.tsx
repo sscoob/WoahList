@@ -1,12 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ArrowUp, ArrowUpDown, BookOpen, Check, CheckSquare, ChevronDown, CircleCheck, CircleDashed, CirclePlay, Compass, Dices, ExternalLink, LayoutGrid, List, ListOrdered, MapPin, Plus, Sparkles, Trash, X } from "lucide-preact";
-import { app, channelFor, dismissToast, openModal, toast, useApp, type Channel } from "../core/store";
+import { app, channelFor, openModal, toast, useApp, type Channel } from "../core/store";
 import { batchRemoveItems, batchRestoreItems, batchSetStatus, getRoom, moveInNext, reorderNext, setProgress, setStatus, toggleVote, updateSettings } from "../core/engine";
 import { BUCKET_CATS, BUCKET_CAT_LABEL, CATS, CAT_LABEL, SHELF_LABEL, SHELF_STATUS_INFO, STATUSES, shelfOf, type BucketCat, type Shelf, bumpProgress, catOf, colorOf, type Cat, type Status } from "../core/model";
 import { boardMatches, pickIndex } from "../core/board";
 import { shelfItems, type Item, type RoomView } from "../core/crdt";
 import { sfx } from "../core/sfx";
 import { cheer } from "../core/mascot";
+import { startSpin } from "../core/spin";
+import { hasArt, flyFrom } from "./Art";
+import { Billboard } from "./Billboard";
+import { RecapButton } from "./Recap";
 import { BucketIcon, Empty, KindIcon, Poster, RatingChip, centerOf, confetti, cx, floatUp, reduceMotion, tip, useFlip, useTilt } from "./common";
 
 const MOVE_ICON: Record<Status, typeof ListOrdered> = {
@@ -89,10 +93,6 @@ export function Board({ tag, view, shelf, status, filter, clearFilter, onJump }:
   const [kind, setKind] = useState<Cat | "all">("all");
   const [bcat, setBcat] = useState<BucketCat | "all">("all");
   const [sort, setSort] = useState<SortKey>("default");
-  const lastPick = useRef<string | null>(null);
-  const pickToast = useRef<number | null>(null);
-  const [picking, setPicking] = useState(false);
-  const pickTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const gridRef = useRef<HTMLDivElement>(null);
   const [dragId, setDragId] = useState<string | null>(null);
   const [dropAt, setDropAt] = useState<string | null | undefined>(undefined);
@@ -128,12 +128,6 @@ export function Board({ tag, view, shelf, status, filter, clearFilter, onJump }:
   useEffect(() => {
     if (bcat !== "all" && !bcats.includes(bcat)) setBcat("all");
   }, [bcats, bcat]);
-
-  useEffect(() => {
-    return () => {
-      for (const t of pickTimers.current) clearTimeout(t);
-    };
-  }, []);
 
   const f = filter.trim().toLowerCase();
   const matches = useMemo(() => boardMatches(view, shelf, status, f), [view, shelf, status, f]);
@@ -239,57 +233,13 @@ export function Board({ tag, view, shelf, status, filter, clearFilter, onJump }:
       ms: 6500,
     });
   };
-  // A random pick should never open an item that has since been filtered out.
-  const currentOrder = useRef(order);
-  currentOrder.current = order;
-  useEffect(() => () => {
-    if (pickToast.current !== null) dismissToast(pickToast.current);
-    pickToast.current = null;
-  }, [order]);
-
-  const pickRandom = (again = false) => {
-    if (picking || shown.length < 2) return;
-    for (const t of pickTimers.current) clearTimeout(t);
-    pickTimers.current = [];
-    const previous = shown.findIndex((i) => i.id === lastPick.current);
-    const index = pickIndex(shown.length, previous, Math.random());
-    const winner = shown[index];
-    const reveal = () => {
-      const state = app.get();
-      if (currentOrder.current !== order || state.active !== tag || state.channel !== channelFor(shelf, status)) return;
-      if (state.modal && !(again && state.modal.type === "item" && state.modal.id === lastPick.current)) return;
-      const current = getRoom(tag)?.byId.get(winner.id);
-      if (!current || shelfOf(current) !== shelf || current.status.st !== status) return;
-      lastPick.current = winner.id;
-      sfx.success();
-      openModal({ type: "item", id: winner.id, ids: shownIds });
-      if (pickToast.current !== null) dismissToast(pickToast.current);
-      pickToast.current = toast(`Random pick: ${current.title}`, {
-        kind: "ok", forItem: winner.id, ms: 8000, action: { label: "Spin again", run: () => pickRandom(true) },
-      });
-    };
-    if (again || reduceMotion()) return reveal();
-    setPicking(true);
+  const lastPick = useRef<string | null>(null);
+  const pickRandom = () => {
+    if (shown.length < 2) return;
+    const winner = shownIds[pickIndex(shown.length, shownIds.indexOf(lastPick.current ?? ""), Math.random())];
+    lastPick.current = winner;
     cheer("curious", "pick");
-    // Highlight only the two changing cards instead of redrawing the board on every tick.
-    let spot: Element | undefined;
-    const steps = 6;
-    for (let s = 0; s < steps; s++) {
-      const t = setTimeout(() => {
-        if (currentOrder.current !== order) return;
-        spot?.classList.remove("is-spot");
-        spot = gridRef.current?.children[s === steps - 1 ? index : Math.floor(Math.random() * shown.length)];
-        spot?.classList.add("is-spot");
-        sfx.tick(s * 2 - 2);
-      }, s * 75);
-      pickTimers.current.push(t);
-    }
-    const end = setTimeout(() => {
-      setPicking(false);
-      spot?.classList.remove("is-spot");
-      reveal();
-    }, steps * 75 + 140);
-    pickTimers.current.push(end);
+    startSpin(tag, shelf, shownIds, winner);
   };
 
   if (!items.length && !f) {
@@ -317,9 +267,17 @@ export function Board({ tag, view, shelf, status, filter, clearFilter, onJump }:
   }
 
   const filtered = !!f || !!mood || needsRating || kind !== "all" || bcat !== "all";
+  // The big picture on top follows the real queue, so it steps aside for filters, sorting and the compact view.
+  const featured = !isBucket && !compact && !filtered && sort === "default" && !selecting && (status === "next" || status === "watching") ? items.filter(hasArt) : [];
+  const tagsInline = tags.length > 0 && !isBucket && kinds.length >= 2 && kinds.length + tags.length <= 8;
   const canDrag = status === "next" && !filtered && sort === "default" && !selecting;
   const canPick = (status === "next" || status === "backlog") && shown.length >= 2 && !selecting;
   const showTools = items.length >= 2 || (!isBucket && items.length > 0);
+
+  const tagChips = tags.map((t) => (
+    <button key={"#" + t} class={cx("chip", mood === t && "is-on")} aria-pressed={mood === t} aria-label={`Tag ${t}`}
+      onClick={() => { sfx.tap(); setMood(mood === t ? "" : t); }}>{t}</button>
+  ));
 
   const commitDrop = () => {
     if (dragId && dropAt !== undefined && dropAt !== dragId) {
@@ -333,6 +291,10 @@ export function Board({ tag, view, shelf, status, filter, clearFilter, onJump }:
   return (
     <>
       {bucketStats && bucketStats.total > 0 && <BucketMeter stats={bucketStats} />}
+      {featured.length > 0 && <Billboard tag={tag} view={view} shelf={shelf} status={status} items={featured} />}
+      {status === "done" && shelf !== "read" && !filtered && !selecting && (
+        <RecapButton view={view} onOpen={() => { sfx.open(); openModal({ type: "recap" }); }} />
+      )}
       {matches.others.length > 0 && (
         <div class="chips board-also" role="group" aria-label="Matches in other tabs">
           <span>Also in:</span>
@@ -374,6 +336,8 @@ export function Board({ tag, view, shelf, status, filter, clearFilter, onJump }:
                   {CAT_LABEL[k]}
                 </button>
               ))}
+              {tagsInline && <i class="chip-gap" aria-hidden="true" />}
+              {tagsInline && tagChips}
             </div>
           )}
           {isBucket && bcats.length >= 2 && (
@@ -412,8 +376,8 @@ export function Board({ tag, view, shelf, status, filter, clearFilter, onJump }:
               </button>
             )}
             {canPick && (
-              <button class="chip chip--pick" disabled={picking} onClick={() => pickRandom()} {...tip(isBucket ? "Pick a random goal to do" : `Pick a random title to ${shelf}`)}>
-                <Dices size={14} class={cx(picking && "spin")} />
+              <button class="chip chip--pick" onClick={pickRandom} {...tip(isBucket ? "Pick a random goal to do" : `Pick a random title to ${shelf}`)}>
+                <Dices size={14} />
                 Pick one
               </button>
             )}
@@ -460,12 +424,9 @@ export function Board({ tag, view, shelf, status, filter, clearFilter, onJump }:
           </div>
         </div>
       )}
-      {tags.length > 0 && (
+      {tags.length > 0 && !tagsInline && (
         <div class="chips board-tags" role="group" aria-label="Filter by tag">
-          {tags.map((t) => (
-            <button key={t} class={cx("chip", mood === t && "is-on")} aria-pressed={mood === t}
-              onClick={() => { sfx.tap(); setMood(mood === t ? "" : t); }}>{t}</button>
-          ))}
+          {tagChips}
         </div>
       )}
       {(filtered || sort !== "default") && (
@@ -823,6 +784,7 @@ function Card(props: CardProps) {
   const mine = item.ratings[me];
   const raters = Object.keys(item.ratings);
   const count = raters.length;
+  const gold = !compact && item.avg !== null && item.avg >= 10;
   const ref = useRef<HTMLDivElement>(null);
   const moving = useRef(false);
   const cat = catOf(item);
@@ -838,7 +800,7 @@ function Card(props: CardProps) {
     <div
       ref={ref}
       data-flip={item.id}
-      class={cx("card", count > 0 && "card--rated", props.selected && "is-selected", props.dragging && "is-dragging", props.dropBefore && "is-drop", props.dropAfter && "is-drop-after")}
+      class={cx("card", count > 0 && "card--rated", gold && "card--gold", props.selected && "is-selected", props.dragging && "is-dragging", props.dropBefore && "is-drop", props.dropAfter && "is-drop-after")}
       style={{ "--i": Math.min(props.index, 14) }}
       draggable={props.draggable}
       onDragStart={(e) => {
@@ -869,6 +831,7 @@ function Card(props: CardProps) {
             props.onToggleSelect();
             return;
           }
+          flyFrom(e.currentTarget.querySelector(".card-poster"), item.id);
           sfx.open();
           openModal({ type: "item", id: item.id, ids: props.ids });
         }}
@@ -882,6 +845,7 @@ function Card(props: CardProps) {
             </span>
           )}
           {!props.selecting && props.rank !== undefined && <span class="card-rank">{props.rank}</span>}
+          {gold && <span class="foil" aria-hidden="true" />}
           {!compact && score && <span class="card-score">{score}</span>}
           {!compact && count > 0 && (
             <span class="card-raters">
