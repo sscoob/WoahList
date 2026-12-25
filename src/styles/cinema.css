@@ -30,7 +30,7 @@
   --hover: rgba(255, 255, 255, 0.1);
   --bg-elev: #18181b;
   --bg-elev-2: #1c1c20;
-  --bg-chip-glass: rgba(11, 11, 13, 0.72);
+  --bg-chip-glass: rgba(11, 11, 13, 0.82);
   --rchip-bg-base: rgba(11, 11, 13, 0.82);
   --rchip-line-base: transparent;
   --accent-soft: rgba(255, 197, 61, 0.14);
@@ -59,7 +59,7 @@
 .bd-wide {
   object-position: 50% 22%;
   animation:
-    bd-in 0.7s var(--ease) both,
+    bd-in 0.7s var(--ease) backwards,
     bd-drift 26s ease-in-out infinite alternate;
 }
 @media (min-width: 861px) {
@@ -90,7 +90,7 @@
   object-fit: contain;
   object-position: 0 100%;
   filter: drop-shadow(0 2px 14px rgba(0, 0, 0, 0.55));
-  animation: art-in 0.55s var(--ease) both;
+  animation: art-in 0.55s var(--ease) backwards;
 }
 .title-art.has-logo > span {
   position: absolute;
@@ -125,7 +125,7 @@
   border-radius: 16px;
   isolation: isolate;
   background: #0b0b0d;
-  animation: fade-up 0.5s var(--ease) both;
+  animation: fade-up 0.5s var(--ease) backwards;
 }
 .bb-art {
   z-index: -1;
@@ -147,7 +147,7 @@
   padding: 26px 28px;
 }
 .bb-body > * {
-  animation: fade-up 0.5s var(--ease) both;
+  animation: fade-up 0.5s var(--ease) backwards;
 }
 .bb-body > :nth-child(2) {
   animation-delay: 70ms;
@@ -307,7 +307,6 @@
   position: absolute;
   inset: -60%;
   background: linear-gradient(112deg, transparent 38%, rgba(255, 197, 61, 0.16) 43%, rgba(255, 244, 214, 0.62) 50%, rgba(255, 197, 61, 0.16) 57%, transparent 62%);
-  mix-blend-mode: screen;
   transform: translateX(-60%);
   animation: foil 5.5s var(--ease) infinite;
 }
@@ -612,7 +611,7 @@
   letter-spacing: -0.03em;
   text-wrap: balance;
   overflow-wrap: anywhere;
-  animation: fade-up 0.5s 0.12s var(--ease) both;
+  animation: fade-up 0.5s 0.12s var(--ease) backwards;
 }
 .reel-title img {
   max-height: 100px;
@@ -624,7 +623,7 @@
   margin: 0;
   color: var(--muted);
   font-weight: 600;
-  animation: fade-up 0.5s 0.18s var(--ease) both;
+  animation: fade-up 0.5s 0.18s var(--ease) backwards;
 }
 .reel-acts,
 .outro-acts {
@@ -633,7 +632,7 @@
   justify-content: center;
   gap: 10px;
   margin-top: 10px;
-  animation: fade-up 0.5s 0.24s var(--ease) both;
+  animation: fade-up 0.5s 0.24s var(--ease) backwards;
 }
 
 /* ---------- WOAH ---------- */
@@ -733,7 +732,7 @@
   color: #fff;
   text-align: center;
   text-wrap: balance;
-  animation: fade-up 0.4s 0.42s var(--ease) both;
+  animation: fade-up 0.4s 0.42s var(--ease) backwards;
 }
 
 .stat-tile b > span {
@@ -763,7 +762,7 @@
   display: grid;
   justify-items: center;
   min-width: 0;
-  animation: fade-up 0.5s calc(0.5s - var(--p) * 0.14s) var(--spring) both;
+  animation: fade-up 0.5s calc(0.5s - var(--p) * 0.14s) var(--spring) backwards;
 }
 .fame:not(.fame--1) .fame-spot:first-child {
   order: 1;
@@ -854,7 +853,7 @@
   color: var(--accent-ink);
   background: var(--accent);
   transition: transform var(--t) var(--spring);
-  animation: fade-up 0.45s var(--ease) both;
+  animation: fade-up 0.45s var(--ease) backwards;
 }
 .recap-card:hover {
   transform: translateY(-2px);
@@ -1405,7 +1404,7 @@
   border-radius: 8px;
   overflow: hidden;
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55);
-  animation: fade-up 0.5s var(--ease) calc(1.6s + var(--i) * 90ms) both;
+  animation: fade-up 0.5s var(--ease) calc(1.6s + var(--i) * 90ms) backwards;
 }
 .podium .avatar {
   width: clamp(58px, 7vw, 92px) !important;
@@ -1446,7 +1445,7 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
-  animation: art-in 0.6s var(--ease) both;
+  animation: art-in 0.6s var(--ease) backwards;
 }
 .outro-side {
   display: grid;

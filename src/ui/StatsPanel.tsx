@@ -6,7 +6,7 @@ import { catOf, colorOf, fmtRating } from "../core/model";
 import { sfx } from "../core/sfx";
 import { computeRoomStats, type MemberStat } from "../core/stats";
 import { channelFor, openModal, useApp } from "../core/store";
-import { RecapButton } from "./Recap";
+import { RecapButton } from "./RecapButton";
 import { Avatar, BucketIcon, CountUp, Empty, Poster, KindIcon, RatingChip, cx } from "./common";
 
 export function StatsPanel({ tag, view }: { tag: string; view: RoomView }) {

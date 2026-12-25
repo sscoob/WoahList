@@ -45,9 +45,25 @@ function serviceWorker(): Plugin {
   };
 }
 
+/** Asks for the main font right away instead of after the CSS has loaded. */
+function fontFirst(): Plugin {
+  return {
+    name: "woahlist-font",
+    apply: "build",
+    transformIndexHtml: {
+      order: "post",
+      handler(_html, { bundle }) {
+        const font = Object.keys(bundle ?? {}).find((f) => f.includes("inter-latin-wght-normal"));
+        if (!font) throw new Error("The main font is missing from the build");
+        return [{ tag: "link", attrs: { rel: "preload", as: "font", type: "font/woff2", href: "/WoahList/" + font, crossorigin: "" }, injectTo: "head" }];
+      },
+    },
+  };
+}
+
 export default defineConfig({
   base: "/WoahList/",
-  plugins: [preact(), serviceWorker()],
+  plugins: [preact(), fontFirst(), serviceWorker()],
   define: {
     __APP_VERSION__: JSON.stringify(VERSION),
     __BUILD_ID__: JSON.stringify(BUILD),

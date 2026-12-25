@@ -10,8 +10,8 @@ import { cheer } from "../core/mascot";
 import { startSpin } from "../core/spin";
 import { hasArt, flyFrom } from "./Art";
 import { Billboard } from "./Billboard";
-import { RecapButton } from "./Recap";
-import { BucketIcon, Empty, KindIcon, Poster, RatingChip, centerOf, confetti, cx, floatUp, reduceMotion, tip, useFlip, useTilt } from "./common";
+import { RecapButton } from "./RecapButton";
+import { BucketIcon, Empty, KindIcon, Poster, RatingChip, centerOf, confetti, cx, floatUp, pure, reduceMotion, tip, useFlip, useTilt, useWindow } from "./common";
 
 const MOVE_ICON: Record<Status, typeof ListOrdered> = {
   next: ListOrdered,
@@ -20,12 +20,15 @@ const MOVE_ICON: Record<Status, typeof ListOrdered> = {
   done: CircleCheck,
 };
 
+/** Cards drawn at a time. Fills a big screen. */
+const STEP = 24;
+
 type SortKey = "default" | "votes" | "rating" | "year" | "az";
 
-export function VoteButton({ tag, item, view, me, showNames }: {
+export function VoteButton({ tag, item, members, me, showNames }: {
   tag: string;
   item: Item;
-  view: RoomView;
+  members: RoomView["memberMap"];
   me: string;
   showNames?: boolean;
 }) {
@@ -33,7 +36,7 @@ export function VoteButton({ tag, item, view, me, showNames }: {
   const canVote = item.status.st === "next" || item.status.st === "backlog" || (isBucket && item.status.st === "watching");
   if (!canVote) return null;
   const voted = item.votes.includes(me);
-  const names = item.votes.map((pub) => pub === me ? "You" : view.memberMap.get(pub)?.name ?? "Someone");
+  const names = item.votes.map((pub) => pub === me ? "You" : members.get(pub)?.name ?? "Someone");
   const vote = isBucket ? "Count me in" : `Vote to ${shelfOf(item)} this next`;
   const label = `${voted ? (isBucket ? "Leave" : "Remove vote for") : vote + " ·"} ${item.title} · ${names.length ? names.length + (isBucket ? " down: " : " voted: ") + names.join(", ") : isBucket ? "Nobody yet" : "No votes yet"}`;
   const button = (
@@ -93,7 +96,7 @@ export function Board({ tag, view, shelf, status, filter, clearFilter, onJump }:
   const [kind, setKind] = useState<Cat | "all">("all");
   const [bcat, setBcat] = useState<BucketCat | "all">("all");
   const [sort, setSort] = useState<SortKey>("default");
-  const gridRef = useRef<HTMLDivElement>(null);
+  const acts = useRef<CardActs>(null!);
   const [dragId, setDragId] = useState<string | null>(null);
   const [dropAt, setDropAt] = useState<string | null | undefined>(undefined);
   const [selecting, setSelecting] = useState(false);
@@ -151,6 +154,7 @@ export function Board({ tag, view, shelf, status, filter, clearFilter, onJump }:
 
   const order = useMemo(() => shown.map((i) => i.id).join(","), [shown]);
   const shownIds = useMemo(() => shown.map((i) => i.id), [shown]);
+  const { list: gridRef, shown: drawn, spacer } = useWindow(shown.length, STEP);
   useFlip(gridRef, compact ? "list:" + order : order);
   useTilt(gridRef, `${shelf}${status}${compact}${!shown.length}`);
   // Keep multi-select clean when items disappear or the user hits Escape.
@@ -286,6 +290,18 @@ export function Board({ tag, view, shelf, status, filter, clearFilter, onJump }:
     }
     setDragId(null);
     setDropAt(undefined);
+  };
+
+  acts.current = {
+    ids: shownIds,
+    select: toggleSelect,
+    dragStart: setDragId,
+    dragOver: (id, before) => setDropAt(before ? id : shownIds[shownIds.indexOf(id) + 1] ?? null),
+    drop: commitDrop,
+    dragEnd: () => {
+      setDragId(null);
+      setDropAt(undefined);
+    },
   };
 
   return (
@@ -482,35 +498,28 @@ export function Board({ tag, view, shelf, status, filter, clearFilter, onJump }:
             commitDrop();
           }}
         >
-          {shown.map((item, i) => (
+          {(drawn < shown.length ? shown.slice(0, drawn) : shown).map((item, i) => (
             <Entry
               me={me}
               key={item.id}
               tag={tag}
               item={item}
-              ids={shownIds}
-              index={i}
-              view={view}
+              wave={i < STEP ? Math.min(i, 14) : 0}
+              members={view.memberMap}
               rank={canDrag ? i + 1 : undefined}
               draggable={canDrag}
               dragging={dragId === item.id}
               compact={compact}
               selecting={selecting}
               selected={selected.has(item.id)}
-              onToggleSelect={() => toggleSelect(item.id)}
               dropBefore={canDrag && dragId !== null && dropAt === item.id && dragId !== item.id}
               dropAfter={canDrag && dragId !== null && dropAt === null && i === shown.length - 1 && dragId !== item.id}
-              onDragStart={() => setDragId(item.id)}
-              onDragOver={(before) => setDropAt(before ? item.id : shown[i + 1]?.id ?? null)}
-              onDrop={commitDrop}
-              onDragEnd={() => {
-                setDragId(null);
-                setDropAt(undefined);
-              }}
+              acts={acts}
             />
           ))}
         </div>
       )}
+      {shown.length > 0 && spacer}
       {selecting && (
         <div class="batch-bar" role="region" aria-label="Batch actions">
           <div class="batch-head">
@@ -596,26 +605,32 @@ interface CardProps {
   me: string;
   tag: string;
   item: Item;
-  ids: string[];
-  index: number;
-  view: RoomView;
+  /** Place in the entrance wave. */
+  wave: number;
+  members: RoomView["memberMap"];
   rank?: number;
   draggable: boolean;
   dragging: boolean;
   compact: boolean;
   selecting: boolean;
   selected: boolean;
-  onToggleSelect: () => void;
   dropBefore: boolean;
   dropAfter: boolean;
-  onDragStart: () => void;
-  onDragOver: (before: boolean) => void;
-  onDrop: () => void;
-  onDragEnd: () => void;
+  acts: { current: CardActs };
 }
 
-function BucketCard(props: CardProps) {
-  const { item, tag, view, me } = props;
+/** What cards ask the board to do. Behind one steady ref, so a card only redraws when its own title changed. */
+interface CardActs {
+  ids: string[];
+  select: (id: string) => void;
+  dragStart: (id: string) => void;
+  dragOver: (id: string, before: boolean) => void;
+  drop: () => void;
+  dragEnd: () => void;
+}
+
+const BucketCard = pure(function BucketCard(props: CardProps) {
+  const { item, tag, members, me } = props;
   const isDone = item.status.st === "done";
   const count = Object.keys(item.ratings).length;
   const ref = useRef<HTMLDivElement>(null);
@@ -631,26 +646,26 @@ function BucketCard(props: CardProps) {
       ref={ref}
       data-flip={item.id}
       class={cx("bcard", isDone && "is-done", props.selected && "is-selected", props.dragging && "is-dragging", props.dropBefore && "is-drop", props.dropAfter && "is-drop-after")}
-      style={{ "--i": Math.min(props.index, 14) }}
+      style={{ "--i": props.wave }}
       draggable={props.draggable}
       onDragStart={(e) => {
         e.dataTransfer?.setData("text/plain", item.id);
         if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
-        props.onDragStart();
+        props.acts.current.dragStart(item.id);
       }}
       onDragOver={(e) => {
         if (!props.draggable) return;
         e.preventDefault();
         const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-        props.onDragOver(e.clientY < r.top + r.height / 2);
+        props.acts.current.dragOver(item.id, e.clientY < r.top + r.height / 2);
       }}
       onDrop={(e) => {
         if (!props.draggable) return;
         e.preventDefault();
         e.stopPropagation();
-        props.onDrop();
+        props.acts.current.drop();
       }}
-      onDragEnd={props.onDragEnd}
+      onDragEnd={() => props.acts.current.dragEnd()}
     >
       {props.selecting ? (
         <button
@@ -661,7 +676,7 @@ function BucketCard(props: CardProps) {
           aria-label={`Select ${item.title}`}
           onClick={(e) => {
             e.stopPropagation();
-            props.onToggleSelect();
+            props.acts.current.select(item.id);
           }}
         >
           {props.selected && <Check size={14} strokeWidth={3} />}
@@ -685,11 +700,11 @@ function BucketCard(props: CardProps) {
         onClick={(e) => {
           if (props.selecting || e.shiftKey) {
             e.preventDefault();
-            props.onToggleSelect();
+            props.acts.current.select(item.id);
             return;
           }
           sfx.open();
-          openModal({ type: "item", id: item.id, ids: props.ids });
+          openModal({ type: "item", id: item.id, ids: props.acts.current.ids });
         }}
       >
         <div class="bcard-head">
@@ -752,7 +767,7 @@ function BucketCard(props: CardProps) {
             +1
           </button>
         )}
-        <VoteButton tag={tag} item={item} view={view} me={me} />
+        <VoteButton tag={tag} item={item} members={members} me={me} />
         <div class="bcard-acts">
           {(["next", "watching", "backlog", "done"] as Status[])
             .filter((st) => st !== item.status.st)
@@ -777,10 +792,10 @@ function BucketCard(props: CardProps) {
       </div>
     </div>
   );
-}
+});
 
-function Card(props: CardProps) {
-  const { item, tag, view, me, compact } = props;
+const Card = pure(function Card(props: CardProps) {
+  const { item, tag, members, me, compact } = props;
   const mine = item.ratings[me];
   const raters = Object.keys(item.ratings);
   const count = raters.length;
@@ -801,26 +816,26 @@ function Card(props: CardProps) {
       ref={ref}
       data-flip={item.id}
       class={cx("card", count > 0 && "card--rated", gold && "card--gold", props.selected && "is-selected", props.dragging && "is-dragging", props.dropBefore && "is-drop", props.dropAfter && "is-drop-after")}
-      style={{ "--i": Math.min(props.index, 14) }}
+      style={{ "--i": props.wave }}
       draggable={props.draggable}
       onDragStart={(e) => {
         e.dataTransfer?.setData("text/plain", item.id);
         if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
-        props.onDragStart();
+        props.acts.current.dragStart(item.id);
       }}
       onDragOver={(e) => {
         if (!props.draggable) return;
         e.preventDefault();
         const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-        props.onDragOver(props.compact ? e.clientY < r.top + r.height / 2 : e.clientX < r.left + r.width / 2);
+        props.acts.current.dragOver(item.id, props.compact ? e.clientY < r.top + r.height / 2 : e.clientX < r.left + r.width / 2);
       }}
       onDrop={(e) => {
         if (!props.draggable) return;
         e.preventDefault();
         e.stopPropagation();
-        props.onDrop();
+        props.acts.current.drop();
       }}
-      onDragEnd={props.onDragEnd}
+      onDragEnd={() => props.acts.current.dragEnd()}
     >
       <button
         class="card-hit"
@@ -828,12 +843,12 @@ function Card(props: CardProps) {
         onClick={(e) => {
           if (props.selecting || e.shiftKey) {
             e.preventDefault();
-            props.onToggleSelect();
+            props.acts.current.select(item.id);
             return;
           }
           flyFrom(e.currentTarget.querySelector(".card-poster"), item.id);
           sfx.open();
-          openModal({ type: "item", id: item.id, ids: props.ids });
+          openModal({ type: "item", id: item.id, ids: props.acts.current.ids });
         }}
         aria-label={props.selecting ? `${props.selected ? "Deselect" : "Select"} ${item.title}` : `Open ${item.title}`}
       >
@@ -850,7 +865,7 @@ function Card(props: CardProps) {
           {!compact && count > 0 && (
             <span class="card-raters">
               {raters.slice(0, 4).map((p) => {
-                const m = view.memberMap.get(p);
+                const m = members.get(p);
                 return <i key={p} style={{ background: colorOf(m?.color) }} />;
               })}
             </span>
@@ -868,7 +883,7 @@ function Card(props: CardProps) {
       </button>
       <div class="card-details">
         {compact ? score : meta}
-        <VoteButton tag={tag} item={item} view={view} me={me} />
+        <VoteButton tag={tag} item={item} members={members} me={me} />
       </div>
       {(item.progress?.at || item.status.st === "watching") && (
         <div class="card-prog">
@@ -944,4 +959,4 @@ function Card(props: CardProps) {
       </div>
     </div>
   );
-}
+});

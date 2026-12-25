@@ -4,8 +4,10 @@
 //   and links (YouTube oEmbed, noembed for other sites).
 // Results from different sources that are the same title get merged into one row.
 import { hash36 } from "./crypto";
-import { CAT_LABEL, COMIC_FMTS, catOf, type Cat, type Fmt, type Kind } from "./model";
+import { CAT_LABEL, catOf, type Cat, type Fmt, type Kind } from "./model";
 import { safeUrl } from "./crdt";
+import { bare, catsMatch, isLink, namesOf, norm, prettyHost, sameWork } from "./match";
+export { catsMatch, isLink, norm, prettyHost, sameWork };
 
 export interface Result {
   id: string;
@@ -46,18 +48,6 @@ async function getJson<T>(url: string, signal: AbortSignal, init?: RequestInit):
 }
 
 export const idFor = (src: string) => hash36(src).slice(0, 12).padStart(6, "0");
-
-export const norm = (s: string) =>
-  s
-    .toLowerCase()
-    .normalize("NFKD")
-    .replace(/[̀-ͯ]/g, "")
-    .replace(/&/g, "and")
-    .replace(/[^\p{L}\p{N}]+/gu, " ")
-    .trim();
-
-/** norm + no leading article, so "The Batman" and "Batman" can match. */
-const bare = (s: string) => s.replace(/^(the|a|an) /, "");
 
 const yearOf = (s: string | undefined | null) => {
   const m = s?.match(/\b(18|19|20)\d{2}\b/);
@@ -614,11 +604,6 @@ async function wikipedia(q: string, signal: AbortSignal): Promise<Result[]> {
 }
 
 // ---------- links ----------
-export function isLink(q: string) {
-  const t = q.trim();
-  return /^https?:\/\/\S+$/i.test(t) || /^(www\.|(?:m\.|music\.)?youtube\.com\/|youtu\.be\/)\S+$/i.test(t);
-}
-
 export function youtubeId(url: string): string | null {
   try {
     const u = new URL(/^https?:\/\//i.test(url) ? url : "https://" + url);
@@ -636,14 +621,6 @@ interface OEmbed {
   thumbnail_url?: string;
   provider_name?: string;
   error?: string;
-}
-
-export function prettyHost(url: string) {
-  try {
-    return new URL(url).hostname.replace(/^www\./, "");
-  } catch {
-    return url;
-  }
 }
 
 const SITE_SEARCH: [RegExp, (q: string, reading: boolean) => string][] = [
@@ -712,42 +689,6 @@ async function resolveLink(raw: string, signal: AbortSignal): Promise<Result[]> 
 }
 
 // ---------- matching + merging ----------
-type Like = { title: string; kind: Kind; bucket?: boolean; fmt?: Fmt; year?: number; alt?: string[]; imdb?: string; src?: string; url?: string };
-
-const TEXT_FMTS: Cat[] = ["novel", "lnovel", "wnovel", "book"];
-
-/** Could two entries of these types be the same work? */
-export function catsMatch(a: Cat, b: Cat): boolean {
-  if (a === b) return true;
-  if (a === "anime" || b === "anime") return a === "show" || b === "show" || a === "movie" || b === "movie";
-  const comic = (c: Cat) => (COMIC_FMTS as Cat[]).includes(c);
-  if (comic(a) && comic(b)) return true;
-  return TEXT_FMTS.includes(a) && TEXT_FMTS.includes(b);
-}
-
-const namesOf = (r: Like) => {
-  const set = new Set<string>();
-  for (const n of [r.title, ...(r.alt ?? [])]) {
-    const k = bare(norm(n));
-    if (k) set.add(k);
-  }
-  return set;
-};
-
-/** Same work? Same IMDb id, or a shared name + compatible type + years at most 1 apart (or unknown). */
-export function sameWork(a: Like, b: Like): boolean {
-  if (!!a.bucket !== !!b.bucket) return false;
-  if (a.src?.startsWith("url:") && b.src?.startsWith("url:")) return (!!a.url && a.url === b.url) || a.src === b.src;
-  const imdbA = a.imdb ?? a.src?.match(/^imdb:(tt\d+)$/)?.[1];
-  const imdbB = b.imdb ?? b.src?.match(/^imdb:(tt\d+)$/)?.[1];
-  if (imdbA && imdbB) return imdbA === imdbB;
-  if (!catsMatch(catOf(a), catOf(b))) return false;
-  if (a.year && b.year && Math.abs(a.year - b.year) > 1) return false;
-  const an = namesOf(a);
-  for (const n of namesOf(b)) if (an.has(n)) return true;
-  return false;
-}
-
 /** Prefer the more specific type when two sources disagree (anime over show, manhwa over book). */
 const specific = (c: Cat) => (c === "anime" ? 3 : c === "book" || c === "other" ? 0 : c === "show" || c === "movie" ? 1 : 2);
 

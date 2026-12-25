@@ -12,9 +12,18 @@ Live: https://sscoob.github.io/WoahList/ · Repo: github.com/sscoob/WoahList · 
 ## Shipping an update (what friends receive automatically)
 
 1. Bump `version` in `package.json` and add an entry at the top of `src/core/changelog.ts` (first note shows in the "Updated" toast).
-2. `npm test` and `npm run build`. Then `npm run preview` in one shell and run `npm run e2e`, `npm run smoke`, `npm run update-test`, `npm run stream-test`, `npm run search-ui`. If search changed, also `npm run dev` and `npm run search-live` (real APIs, ranking + duplicates for 20 known titles).
+2. `npm test` and `npm run build`. Then `npm run preview` in one shell and run `npm run e2e`, `npm run smoke`, `npm run update-test`, `npm run stream-test`, `npm run search-ui` and `node scripts/social-test.mjs`. If search changed, also `npm run dev` and `npm run search-live` (real APIs, ranking + duplicates for 20 known titles).
 3. Commit and push to `main`. GitHub Actions deploys in about a minute.
 4. Installed apps check `version.json` at launch and every 5 minutes. New launch = new version. An open app swaps when hidden, or shows an "Update now" banner.
+
+## Keep it fast (v1.5.0)
+
+- `npm run perf` measures a build with 700 titles and 6 people against pretend relays (`npm run perf -- <other dist>` to compare). Run it before and after any change to cards, lists, sync or looping motion.
+- Looping animations may only change `transform` or `opacity`. One looping `box-shadow` cost 700 ms of work per second. No `backdrop-filter` on anything that repeats per card.
+- `Card`/`BucketCard` are wrapped in `pure()`: pass steady values (callbacks go through the `acts` ref), never a new object or arrow per draw. `deriveView(win, prev)` keeps unchanged items as the same object, so never change an item in place.
+- Long lists use `useWindow`: only what is near the screen is drawn.
+- The first download holds only what the first screen needs. Dialogs, search, stats and the stream player are in `src/ui/extras.ts` and load right after it. First-screen files must not import from those (use `match.ts`, `common.tsx`, `Lives.tsx`, `RecapButton.tsx`).
+- Own changes draw first and are saved 60 ms later, or at once when the page hides or closes (`saveWaiting`).
 
 ## Code map
 

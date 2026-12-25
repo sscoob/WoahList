@@ -1,17 +1,17 @@
 // The year in review, told as full-screen scenes. Tap to go on, hold to pause.
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { ArrowRight, Download, Pause, Play, RotateCcw, Share2, X } from "lucide-preact";
+import { Download, Pause, Play, RotateCcw, Share2, X } from "lucide-preact";
 import { closeModal, toast, useApp } from "../core/store";
 import { computeRecap, type Recap, type RecapScene } from "../core/recap";
-import { RATING_MAX, RATING_MIN, catOf, colorOf, fmtRating } from "../core/model";
-import type { Item, RoomView } from "../core/crdt";
+import { RATING_MAX, RATING_MIN, colorOf, fmtRating } from "../core/model";
+import type { RoomView } from "../core/crdt";
 import { react } from "../core/mascot";
 import { sfx } from "../core/sfx";
-import { artOf } from "../core/art";
 import { Backdrop, TitleArt } from "./Art";
 import { Logo } from "./Logo";
+import { Pic } from "./RecapButton";
 import { drawRecap } from "./recapCard";
-import { Avatar, BucketIcon, CountUp, Empty, Poster, RatingChip, confetti, cx, reduceMotion, tip } from "./common";
+import { Avatar, CountUp, Empty, RatingChip, confetti, cx, reduceMotion, tip } from "./common";
 
 const SCENE_MS: Partial<Record<RecapScene["kind"], number>> = { intro: 5000, crew: 8500, best: 7500 };
 
@@ -114,11 +114,6 @@ export function RecapStory() {
       </div>
     </div>
   );
-}
-
-function Pic({ item, sharp = false }: { item: Item; sharp?: boolean }) {
-  if (item.bucket) return <div class="reel-goal"><BucketIcon cat={item.bcat} size={30} /><span>{item.title}</span></div>;
-  return <Poster src={item.poster} sharp={sharp ? artOf(item).poster : undefined} title={item.title} kind={catOf(item)} />;
 }
 
 function Scene({ scene, recap, view, me, replay }: { scene: RecapScene; recap: Recap; view: RoomView; me: string; replay: () => void }) {
@@ -337,27 +332,3 @@ function Outro({ recap, view, name, replay }: { recap: Recap; view: RoomView; na
 
 /** The way in: a wide button with this year's posters fanned out. Hidden until there's enough to tell. */
 /** Only promises what the story really shows. */
-function teaser(recap: Recap): string {
-  const has = (k: RecapScene["kind"]) => recap.scenes.some((s) => s.kind === k);
-  const extra = [has("best") && "one big favorite", has("fight") && "one big argument"].filter(Boolean);
-  return `${recap.items.length} finished${extra.length ? `, ${extra.join(" and ")}` : " together"}.`;
-}
-
-export function RecapButton({ view, onOpen }: { view: RoomView; onOpen: () => void }) {
-  const me = useApp((s) => s.me?.pub ?? "");
-  const recap = useMemo(() => computeRecap(view, me), [view, me]);
-  if (!recap) return null;
-  const pics = recap.items.filter((i) => i.poster).sort((a, b) => (b.avg ?? -99) - (a.avg ?? -99)).slice(0, 5);
-  return (
-    <button class="recap-card" onClick={onOpen}>
-      <span class="recap-card-text">
-        <b>{recap.year}{recap.final ? " recap" : " so far"}</b>
-        <small>{teaser(recap)}</small>
-        <span class="recap-card-go">Play it <ArrowRight size={16} /></span>
-      </span>
-      <span class="recap-card-fan" aria-hidden="true">
-        {pics.map((it, i) => <span key={it.id} style={{ "--i": i - (pics.length - 1) / 2 }}><Pic item={it} /></span>)}
-      </span>
-    </button>
-  );
-}

@@ -3,7 +3,7 @@ import type { Event as RelayEvent } from "../src/core/relay";
 import { decodeCode, encodeCode, encodeTransfer } from "../src/core/invite";
 import { importKey, openJson, sealJson } from "../src/core/crypto";
 import { roomKeys } from "../src/core/invite";
-import { putWinner } from "../src/core/crdt";
+import { deriveView, putWinner } from "../src/core/crdt";
 import { boardMatches, filterActivity, pickIndex } from "../src/core/board";
 import { planImport } from "../src/core/import";
 import type { Winner } from "../src/core/model";
@@ -11,6 +11,7 @@ import type { Winner } from "../src/core/model";
 const relay = vi.hoisted(() => ({
   receive: (_ev: RelayEvent) => {},
   ready: () => {},
+  have: (_id: string): boolean => false,
   publish: vi.fn(async (_ev: RelayEvent) => true),
 }));
 vi.mock("../src/core/relay", async (original) => ({
@@ -18,9 +19,10 @@ vi.mock("../src/core/relay", async (original) => ({
   warmUp() {},
   relayStatus: () => ({ connected: 0, total: 7 }),
   publish: relay.publish,
-  subscribe: (_tags: string[], receive: typeof relay.receive, ready: typeof relay.ready) => {
+  subscribe: (_tags: string[], receive: typeof relay.receive, ready: typeof relay.ready, have: typeof relay.have) => {
     relay.receive = receive;
     relay.ready = ready;
+    relay.have = have;
     return () => {};
   },
 }));
@@ -31,7 +33,8 @@ let storage: Map<string, string>;
 const secret = new Uint8Array(16).fill(9);
 const code = encodeCode(secret);
 const flush = () => (globalThis as unknown as { __woahlist: { flushAll(): Promise<void> } }).__woahlist.flushAll();
-const roomData = (tag: string) => JSON.parse(storage.get("wl:room:" + tag)!);
+const saveWaiting = () => (globalThis as unknown as { __woahlist: { saveWaiting(): void } }).__woahlist.saveWaiting();
+const roomData = (tag: string) => (saveWaiting(), JSON.parse(storage.get("wl:room:" + tag)!));
 
 beforeEach(async () => {
   vi.resetModules();
@@ -527,4 +530,76 @@ it("batches multi-item moves, removals, restores, and edits year cleanly", async
   expect(engine.getRoom(tag)!.byId.get(a)!.year).toBe(2024);
   engine.editItem(tag, engine.getRoom(tag)!.byId.get(a)!, { year: undefined });
   expect(engine.getRoom(tag)!.byId.get(a)!.year).toBeUndefined();
+});
+
+it("draws a change at once, saves it a moment later, and saves right away when the app is closed", async () => {
+  const tag = (await engine.createRoom("Crew", "", 0))!;
+  const saved = () => storage.get("wl:room:" + tag) ?? "";
+  engine.addCustom(tag, "Orbit", "movie", undefined, "next");
+  expect(app.get().views[tag].items).toHaveLength(1);
+  expect(saved()).not.toContain("Orbit");
+  vi.advanceTimersByTime(60);
+  expect(saved()).toContain("Orbit");
+  engine.addCustom(tag, "Moon", "movie", undefined, "next");
+  saveWaiting();
+  expect(saved()).toContain("Moon");
+});
+
+it("updates the view step by step to exactly what a fresh start would show, and keeps unchanged titles as they are", async () => {
+  const tag = (await engine.createRoom("Crew", "", 0))!;
+  const ids = ["Orbit", "Moon", "River"].map((title) => engine.addCustom(tag, title, "movie", undefined, "next"));
+  const steps = [
+    () => engine.rate(tag, ids[0], 11),
+    () => engine.setStatus(tag, ids[0], "done"),
+    () => engine.toggleVote(tag, ids[1]),
+    () => engine.setTags(tag, ids[1], ["cozy"]),
+    () => engine.setTake(tag, ids[0], "Wow"),
+    () => void engine.batchRemoveItems(tag, [ids[1]]),
+  ];
+  for (const step of steps) {
+    vi.advanceTimersByTime(5);
+    const before = engine.getRoom(tag)!.byId.get(ids[2]);
+    step();
+    const view = engine.getRoom(tag)!;
+    const win = new Map<string, Winner>();
+    for (const [k, r] of Object.entries(roomData(tag).mine as Record<string, { v: unknown; t: number }>)) putWinner(win, k, r.v, r.t, app.get().me!.pub);
+    expect(view).toEqual(deriveView(win));
+    expect(view.byId.get(ids[2])).toBe(before);
+  }
+});
+
+it("skips events it already holds, and asks for them again after leaving and rejoining", async () => {
+  const { tag, key } = await roomKeys(secret);
+  await engine.joinRoom(code);
+  const { sign, KIND_DOC, dPrefix, tTag } = await import("../src/core/relay");
+  const { generateSecretKey } = await import("nostr-tools/pure");
+  const d = dPrefix(tag) + "1:0";
+  const sk = generateSecretKey();
+  const content = await sealJson(await importKey(key), { regs: { "i:pal": { v: { title: "Pal pick", kind: "movie", by: "x", at: 1 }, t: 1000 } } }, d);
+  const ev = sign(sk, KIND_DOC, [["d", d], ["t", tTag(tag)]], content, 1000);
+  expect(relay.have(ev.id)).toBe(false);
+  await relay.receive(ev);
+  expect(relay.have(ev.id)).toBe(true);
+  relay.ready();
+  await flush();
+  await engine.leaveRoom(tag);
+  await engine.joinRoom(code);
+  expect(relay.have(ev.id)).toBe(false);
+});
+
+it("uploads only the parts that changed", async () => {
+  const tag = (await engine.createRoom("Crew", "", 0))!;
+  let noise = 5;
+  const text = () => Array.from({ length: 280 }, () => String.fromCharCode(97 + ((noise = (noise * 48271) % 2147483647) % 26))).join("");
+  const ids = Array.from({ length: 160 }, (_, i) => engine.addCustom(tag, "Title " + i, "movie", undefined, "done"));
+  for (const id of ids) engine.setTake(tag, id, text());
+  relay.ready();
+  await flush();
+  const parts = relay.publish.mock.calls.length;
+  expect(parts).toBeGreaterThan(1);
+  relay.publish.mockClear();
+  vi.advanceTimersByTime(5);
+  engine.rate(tag, ids[0], 7);
+  await flush();
+  expect(relay.publish).toHaveBeenCalledTimes(1);
 });

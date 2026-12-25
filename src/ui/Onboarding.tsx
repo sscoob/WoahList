@@ -4,9 +4,8 @@ import { useApp } from "../core/store";
 import { createMe, finishOnboarding, importTransfer } from "../core/engine";
 import { colorOf } from "../core/model";
 import { sfx } from "../core/sfx";
-import { Avatar } from "./common";
+import { Avatar, ColorRow } from "./common";
 import { Logo } from "./Logo";
-import { ColorRow } from "./Dialogs";
 
 export function Onboarding() {
   const pending = useApp((s) => s.pendingJoin);

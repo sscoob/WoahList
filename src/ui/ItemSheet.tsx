@@ -7,7 +7,7 @@ import { neighborIds } from "../core/board";
 import { safeUrl, shelfItems } from "../core/crdt";
 import { prettyHost, siteSearchUrl } from "../core/search";
 import { sfx } from "../core/sfx";
-import { Avatar, BucketIcon, copyText, Poster, RatingChip, KindIcon, cx, navigateChoices, timeAgo, tip, useActiveRect } from "./common";
+import { Avatar, BucketIcon, copyText, favicon, Poster, RatingChip, KindIcon, cx, navigateChoices, timeAgo, tip, useActiveRect } from "./common";
 import { RatingSlider } from "./RatingSlider";
 import { moveItem, VoteButton } from "./Board";
 import { artOf, imdbOf } from "../core/art";
@@ -340,7 +340,7 @@ export function ItemSheet({ id, ids }: { id: string; ids?: string[] }) {
           ))}
         </div>
         <div class="sheet-moved">
-          <VoteButton tag={tag} item={item} view={view} me={me.pub} showNames />
+          <VoteButton tag={tag} item={item} members={view.memberMap} me={me.pub} showNames />
           <span>
             {info[item.status.st].label}
             {nextIdx >= 0 ? ` #${nextIdx + 1} of ${nextList.length}` : ""} · moved by {mover?.name ?? "someone"} {timeAgo(item.status.at)}
@@ -501,10 +501,6 @@ export function ItemSheet({ id, ids }: { id: string; ids?: string[] }) {
       </div>
     </div>
   );
-}
-
-export function favicon(url: string) {
-  return `https://www.google.com/s2/favicons?sz=64&domain=${encodeURIComponent(prettyHost(url))}`;
 }
 
 function progressHint(cat: Cat, bucket?: boolean): string {

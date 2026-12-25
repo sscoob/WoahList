@@ -137,3 +137,51 @@ it("consumes a dismissed install prompt once and accepts a fresh browser prompt"
   offer();
   expect(install.canPromptInstall()).toBe(true);
 });
+
+/** A service worker with pretend caches and network. */
+function startWorker(assets: string[], network: (url: string, cache?: string) => Promise<Response>, saved: Record<string, string> = {}) {
+  const scope = "https://example.test/WoahList/";
+  const put = vi.fn();
+  const storage = { keys: async () => [], delete: vi.fn(), open: async () => ({ match: vi.fn(), put }), match: async (u: string) => (u in saved ? new Response(saved[u]) : undefined) };
+  const self = Object.assign(new EventTarget(), { registration: { scope }, clients: { claim: vi.fn() }, skipWaiting: vi.fn() });
+  class Req { constructor(public url: string, public init?: { cache?: string }) {} }
+  const fetcher = vi.fn((r: string | Req) => (typeof r === "string" ? network(r) : network(r.url, r.init?.cache)));
+  new Function("self", "caches", "fetch", "Request", "__BUILD__", "__ASSETS__", "__PAGE__", worker)(self, storage, fetcher, Req, "new", assets, "saved page");
+  const install = () => {
+    let done: Promise<unknown> = Promise.resolve();
+    self.dispatchEvent(Object.assign(new Event("install"), { waitUntil: (p: Promise<unknown>) => (done = p) }));
+    return done;
+  };
+  const visit = (cache = "default") => {
+    let page!: Promise<Response>;
+    self.dispatchEvent(Object.assign(new Event("fetch"), { request: { method: "GET", url: scope, mode: "navigate", cache }, respondWith: (p: Promise<Response>) => (page = p), waitUntil() {} }));
+    return page.then((r) => r.text());
+  };
+  return { self, fetcher, put, install, visit };
+}
+
+it("opens the saved page when the network is slow, but waits longer on a reload", async () => {
+  vi.useFakeTimers();
+  const slow = () => new Promise<Response>((r) => setTimeout(() => r(new Response("new page")), 3000));
+  const w = startWorker([], slow);
+  const first = w.visit();
+  const again = w.visit("no-cache");
+  await vi.advanceTimersByTimeAsync(700);
+  expect(await first).toBe("saved page");
+  await vi.advanceTimersByTimeAsync(2300);
+  expect(await again).toBe("new page");
+  expect(await startWorker([], async () => new Response("new page")).visit()).toBe("new page");
+});
+
+it("installs an update without downloading files it already has, and never accepts a web page as a file", async () => {
+  const network = async (u: string) => new Response("net " + u);
+  const w = startWorker(["assets/font-abc.woff2", "assets/app-def.js", "favicon.svg"], network, { "assets/font-abc.woff2": "saved font" });
+  await w.install();
+  expect(w.fetcher.mock.calls.map(([r]) => (typeof r === "string" ? r : r.url)).sort()).toEqual(["assets/app-def.js", "favicon.svg"]);
+  expect(w.put).toHaveBeenCalledTimes(3);
+  expect(w.self.skipWaiting).toHaveBeenCalled();
+  const page = async () => new Response("<html>", { headers: { "content-type": "text/html" } });
+  const bad = startWorker(["assets/app-def.js"], page);
+  await expect(bad.install()).rejects.toThrow("bad file");
+  expect(bad.self.skipWaiting).not.toHaveBeenCalled();
+});

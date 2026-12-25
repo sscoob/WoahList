@@ -13,6 +13,7 @@ import "./core/boop";
 import "./styles/motion.css";
 import "./styles/cinema.css";
 import { initMascot } from "./core/mascot";
+import { loadExtras } from "./ui/lazy";
 
 initInstall();
 initMascot();
@@ -20,6 +21,8 @@ render(<App />, document.getElementById("app")!);
 
 void boot().then(() => {
   startUpdates();
+  // The rest of the app loads as soon as the first screen is drawn, so every dialog is ready before you tap it.
+  requestAnimationFrame(() => setTimeout(() => void loadExtras().catch(() => {}), 50));
   // Android "Share to WoahList": open the add dialog with the shared link or text.
   const params = new URLSearchParams(location.search);
   const raw = [params.get("url"), params.get("text"), params.get("title")].filter(Boolean).join(" ");

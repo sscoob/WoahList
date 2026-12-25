@@ -1,7 +1,6 @@
 // Auto-update. Every push to main redeploys the site; installed apps notice within minutes and swap in
 // the new version on their own (right away at launch, or the next time the window is hidden).
 import { app, toast } from "./store";
-import { CHANGELOG } from "./changelog";
 
 declare const __APP_VERSION__: string;
 declare const __BUILD_ID__: string;
@@ -83,8 +82,10 @@ export function startUpdates() {
     const seen = localStorage.getItem("wl:version");
     localStorage.setItem("wl:version", VERSION);
     if (seen && seen !== VERSION) {
-      const note = CHANGELOG.find((c) => c.version === VERSION)?.notes[0];
-      setTimeout(() => toast(`Updated to v${VERSION}${note ? ` · ${note}` : ""}`, { kind: "ok", ms: 7000 }), 1200);
+      setTimeout(async () => {
+        const note = await import("./changelog").then((m) => m.CHANGELOG.find((c) => c.version === VERSION)?.notes[0], () => undefined);
+        toast(`Updated to v${VERSION}${note ? ` · ${note}` : ""}`, { kind: "ok", ms: 7000 });
+      }, 1200);
     }
   } catch {
     /* storage blocked */

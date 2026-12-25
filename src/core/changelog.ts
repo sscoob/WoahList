@@ -1,6 +1,16 @@
 // Newest first. The first note of the current version shows in the "Updated" toast.
 export const CHANGELOG: { version: string; date: string; notes: string[] }[] = [
   {
+    version: "1.5.0",
+    date: "2026-12-25",
+    notes: [
+      "WoahList is much faster: big lists open sooner, scroll smoothly and use far less battery.",
+      "Bad internet no longer keeps you waiting. The app opens from your device after a moment and catches up by itself.",
+      "Votes, ratings and moves show up right away, even in a list with hundreds of titles.",
+      "The first download is smaller, and updates only fetch what changed.",
+    ],
+  },
+  {
     version: "1.4.0",
     date: "2026-12-25",
     notes: [

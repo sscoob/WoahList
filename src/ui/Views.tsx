@@ -7,12 +7,11 @@ import { sendBoop } from "../core/boop";
 import { SHELF_STATUS_INFO, colorOf, ratingLabel } from "../core/model";
 import type { Act, Item, RoomView, MemberView } from "../core/crdt";
 import { ACTIVITY_FILTERS, filterActivity, type ActivityFilter } from "../core/board";
-import { prettyHost } from "../core/search";
+import { prettyHost } from "../core/match";
 import { sfx } from "../core/sfx";
-import { Avatar, Empty, RatingChip, cx, navigateChoices, timeAgo, tip, useActiveRect, useFlip, reduceMotion } from "./common";
-import { favicon } from "./ItemSheet";
-import { LivePill } from "./Stream";
-import { StatsPanel } from "./StatsPanel";
+import { Avatar, Empty, RatingChip, cx, favicon, navigateChoices, timeAgo, tip, useActiveRect, useFlip, reduceMotion } from "./common";
+import { LivePill } from "./Lives";
+import { StatsPanel } from "./lazy";
 
 // ---------------- Sites ----------------
 const PRESETS = [

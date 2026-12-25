@@ -9,7 +9,8 @@ import * as relay from "./relay";
 import { cleanMove, moveD, openMove, rankMoves, sealMove, type Guest, type Move } from "./move";
 import type { Event } from "./relay";
 import { app, toast, isOnline, isBoardChannel, TOGETHER, type Channel, type Me, type Settings, type Presence } from "./store";
-import { sameWork, type Result } from "./search";
+import { sameWork } from "./match";
+import type { Result } from "./search";
 import { missingFrom, type ImportPlan } from "./import";
 import { activeParty, countdownText, isPartyActive, type PartyPing } from "./party";
 import { sfx } from "./sfx";
@@ -79,6 +80,8 @@ interface Rt {
   data: RoomData;
   key: CryptoKey;
   view: RoomView;
+  /** The newest write of every register, kept so one tap doesn't re-read the whole list. */
+  win: Map<string, Winner>;
   flushTimer?: ReturnType<typeof setTimeout>;
   recomputeTimer?: ReturnType<typeof setTimeout>;
   saveTimer?: ReturnType<typeof setTimeout>;
@@ -124,18 +127,24 @@ export function getRoom(tag: string | null) {
 export const myPub = () => me?.pub ?? "";
 
 function computeView(rt: Rt) {
-  const win = new Map<string, Winner>();
+  const win = (rt.win = new Map<string, Winner>());
   for (const p of Object.values(rt.data.parts)) for (const [k, r] of Object.entries(p.regs)) putWinner(win, k, r.v, r.t, p.pub);
   if (me) for (const [k, r] of Object.entries(rt.data.mine)) putWinner(win, k, r.v, r.t, me.pub);
-  rt.view = deriveView(win);
+  rt.view = deriveView(win, rt.view);
 }
 
-function publishView(tag: string) {
+/** `mine`: only these registers of mine changed since the last view. */
+function publishView(tag: string, mine?: string[]) {
   const rt = rooms.get(tag);
   if (!rt) return;
-  clearTimeout(rt.recomputeTimer);
-  rt.recomputeTimer = undefined;
-  computeView(rt);
+  if (mine && me && !rt.recomputeTimer) {
+    for (const k of mine) putWinner(rt.win, k, rt.data.mine[k].v, rt.data.mine[k].t, me.pub);
+    rt.view = deriveView(rt.win, rt.view);
+  } else {
+    clearTimeout(rt.recomputeTimer);
+    rt.recomputeTimer = undefined;
+    computeView(rt);
+  }
   let readChanged = false;
   app.set((s) => {
     const views = { ...s.views, [tag]: rt.view };
@@ -156,9 +165,14 @@ function scheduleRecompute(rt: Rt) {
   scheduleSave(rt);
 }
 
-function scheduleSave(rt: Rt) {
+function scheduleSave(rt: Rt, ms = 500) {
   clearTimeout(rt.saveTimer);
-  rt.saveTimer = setTimeout(() => persistRoom(rt), 500);
+  rt.saveTimer = setTimeout(() => persistRoom(rt), ms);
+}
+
+/** The app is going away: save what is still waiting for its timer. */
+function saveWaiting() {
+  for (const rt of rooms.values()) if (rt.saveTimer) persistRoom(rt);
 }
 
 // Another tab may have saved offline edits while this tab was open.
@@ -190,6 +204,8 @@ function mergeStored(rt: Rt, stored: RoomData | null) {
 }
 
 function persistRoom(rt: Rt) {
+  clearTimeout(rt.saveTimer);
+  rt.saveTimer = undefined;
   if (rooms.get(rt.data.tag) !== rt) return;
   const key = LS.room(rt.data.tag);
   try {
@@ -239,7 +255,7 @@ async function openRoom(code: string, data?: RoomData | null): Promise<Rt | null
       else part.regs = sanitizeRegs(part.regs, part.pub);
     }
   }
-  const rt: Rt = { data: d, key: roomKey, view: deriveView(new Map()), revision: 0, pending: new Set(), loaded: false, moves: [] };
+  const rt: Rt = { data: d, key: roomKey, view: deriveView(new Map()), win: new Map(), revision: 0, pending: new Set(), loaded: false, moves: [] };
   computeView(rt);
   if (me && hasUnpublishedLocal(rt, me.pub)) d.dirty = true;
   rooms.set(tag, rt);
@@ -264,8 +280,9 @@ function write(tag: string, entries: [string, unknown][]) {
   for (const { key, value } of regs) rt.data.mine[key] = { v: value, t: nextT(rt) };
   rt.revision++;
   rt.data.dirty = true;
-  publishView(tag);
-  persistRoom(rt);
+  publishView(tag, regs.map((r) => r.key));
+  // Right after the change is on screen, not before it: saving a big list takes a moment.
+  scheduleSave(rt, 60);
   scheduleFlush(rt);
 }
 
@@ -315,15 +332,18 @@ async function doFlush(rt: Rt) {
   }
   const revision = rt.revision;
   const keys = Object.keys(rt.data.mine).sort();
-  let n = 1;
-  let sealed: { d: string; json: string; content: string }[] = [];
-  for (n = 1; n <= 64; n *= 2) {
+  let sealed: { d: string; json: string; h: string; content: string }[] = [];
+  // Start where the last upload ended, and only seal the parts that changed.
+  const last = Math.max(1, ...Object.keys(rt.data.sent).map((d) => Number(d.split(":")[2]) || 1));
+  for (let n = last; n <= 64; n *= 2) {
     const buckets: Regs[] = Array.from({ length: n }, () => ({}));
     for (const k of keys) buckets[bucketOf(k, n)][k] = rt.data.mine[k];
     sealed = await Promise.all(
       buckets.map(async (regs, k) => {
         const d = `${relay.dPrefix(tag)}${n}:${k}`;
-        return { d, json: JSON.stringify(regs), content: await sealJson(rt.key, { v: 1, regs }, d) };
+        const json = JSON.stringify(regs);
+        const h = hash36(json) + ":" + json.length;
+        return { d, json, h, content: rt.data.sent[d] === h ? "" : await sealJson(rt.key, { v: 1, regs }, d) };
       }),
     );
     if (sealed.every((s) => s.content.length < PART_LIMIT)) break;
@@ -335,8 +355,7 @@ async function doFlush(rt: Rt) {
       scheduleFlush(rt, 500);
       return;
     }
-    const h = hash36(s.json) + ":" + s.json.length;
-    if (rt.data.sent[s.d] === h) continue;
+    if (!s.content) continue;
     const createdAt = Math.max(Math.floor(Date.now() / 1000), rt.data.lastCa + 1);
     rt.data.lastCa = createdAt;
     const ev = relay.sign(sk, relay.KIND_DOC, [["d", s.d], ["t", relay.tTag(tag)]], s.content, createdAt);
@@ -344,7 +363,7 @@ async function doFlush(rt: Rt) {
     if (rooms.get(tag) !== rt) return;
     const current = rt.data.parts[me.pub + "|" + s.d];
     if (ok && (!current || newerEvent(ev, current) || current.ev.id === ev.id)) {
-      rt.data.sent[s.d] = h;
+      rt.data.sent[s.d] = s.h;
       rt.data.parts[me.pub + "|" + s.d] = { pub: me.pub, d: s.d, ca: createdAt, regs: JSON.parse(s.json) as Regs, ev };
     } else allOk = false;
   }
@@ -380,6 +399,14 @@ function hasUnpublishedLocal(rt: Rt, pub: string): boolean {
   return false;
 }
 
+/** Events we already hold. Every relay sends all of them again on each launch, and checking a signature is slow. */
+let known = new Set<string>();
+function have(id: string) {
+  if (known.has(id) || seenPresence.has(id) || seenSignals.has(id)) return true;
+  for (const rt of rooms.values()) if (rt.pending.has(id)) return true;
+  return false;
+}
+
 async function ingest(ev: Event) {
   const t = ev.tags.find((x) => x[0] === "t")?.[1];
   if (!t || !t.startsWith("wl-")) return;
@@ -410,6 +437,7 @@ async function ingest(ev: Event) {
     const regs = sanitizeRegs(payload?.regs, ev.pubkey);
     for (const r of Object.values(regs)) lastT = Math.max(lastT, r.t);
     rt.data.parts[pk] = { pub: ev.pubkey, d, ca: ev.created_at, regs, ev };
+    known.add(ev.id);
     if (me && ev.pubkey === me.pub) {
       // Same identity on another tab/device: adopt its newer writes, keep timestamps increasing.
       rt.data.lastCa = Math.max(rt.data.lastCa, ev.created_at);
@@ -787,7 +815,12 @@ let syncedTimer: ReturnType<typeof setTimeout> | undefined;
 
 function resubscribe() {
   unsub?.();
-  for (const rt of rooms.values()) rt.loaded = false;
+  known = new Set();
+  for (const rt of rooms.values()) {
+    rt.loaded = false;
+    for (const p of Object.values(rt.data.parts)) known.add(p.ev.id);
+    for (const m of rt.moves) known.add(m.ev.id);
+  }
   clearTimeout(syncedTimer);
   const tags = [...rooms.keys()];
   unsub = relay.subscribe(
@@ -805,6 +838,7 @@ function resubscribe() {
       clearTimeout(rebroadcastTimer);
       rebroadcastTimer = setTimeout(rebroadcast, 6000);
     },
+    have,
   );
   // If relays are slow, stop showing "syncing" after a while anyway.
   syncedTimer = setTimeout(() => {
@@ -985,13 +1019,17 @@ export async function boot() {
   setTimeout(() => void sendPresence(), 2500);
 
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") {
+    if (document.visibilityState === "hidden") saveWaiting();
+    else {
       void sendPresence();
       const a = app.get().active;
       if (a) markRead(a);
     }
   });
-  window.addEventListener("pagehide", () => void sendPresence(true));
+  window.addEventListener("pagehide", () => {
+    saveWaiting();
+    void sendPresence(true);
+  });
   window.addEventListener("online", () => {
     app.set({ online: true });
     for (const rt of rooms.values()) if (rt.data.dirty) scheduleFlush(rt, 500);
@@ -1597,5 +1635,6 @@ export async function finishOnboarding() {
 // Debug handle for tests (read-only views + flush).
 (globalThis as Record<string, unknown>).__woahlist = {
   rooms,
+  saveWaiting,
   flushAll: () => Promise.all([...rooms.values()].map((rt) => flush(rt))),
 };

@@ -1,6 +1,6 @@
 // WoahList service worker (generated at build from src/sw-template.js).
-// Online: pages always come from the network, so a new deploy shows up on the next launch.
-// Offline: the page and files this worker installed together (always a matching set).
+// Online: pages come from the network, so a new deploy shows up on the next launch.
+// Slow or offline: the page and files this worker installed together (always a matching set).
 // Built files have new names every build, so serving them from cache first is safe.
 const BUILD = __BUILD__;
 const ASSETS = __ASSETS__;
@@ -8,19 +8,33 @@ const ASSETS = __ASSETS__;
 const PAGE_HTML = __PAGE__;
 const PREFIX = "woahlist:" + self.registration.scope + ":";
 const CACHE = PREFIX + BUILD;
+// A slow network may hold up the page this long. Then the saved page opens, and the app's own update check does the rest.
+const PATIENCE = 700;
+const PATIENCE_RELOAD = 6000;
+
+const usable = (res) => res.ok && !(res.headers.get("content-type") || "").includes("text/html");
+
+/** Files in assets/ have a new name whenever they change, so a copy this browser already has is as good as a new one. */
+async function getFile(u) {
+  if (u.startsWith("assets/")) {
+    const saved = await caches.match(u, { ignoreVary: true }).catch(() => undefined);
+    if (saved) return saved;
+    const res = await fetch(u).catch(() => undefined);
+    if (res && usable(res)) return res;
+  }
+  // "reload" skips the browser's HTTP cache.
+  const res = await fetch(new Request(u, { cache: "reload" }));
+  if (!usable(res)) throw new Error("WoahList: bad file " + u);
+  return res;
+}
 
 self.addEventListener("install", (event) => {
-  // "reload" skips the browser's HTTP cache. If any file is missing or wrong (a newer deploy already replaced
+  // If any file is missing or wrong (a newer deploy already replaced
   // this one), the install fails and the previous version simply stays in charge.
   event.waitUntil(
     caches.open(CACHE).then(async (cache) => {
       await Promise.all(
-        ASSETS.map(async (u) => {
-          const res = await fetch(new Request(u, { cache: "reload" }));
-          const type = res.headers.get("content-type") || "";
-          if (!res.ok || type.includes("text/html")) throw new Error("WoahList: bad file " + u);
-          await cache.put(u, res);
-        }),
+        ASSETS.map(async (u) => cache.put(u, await getFile(u))),
       );
       await self.skipWaiting();
     }),
@@ -44,8 +58,11 @@ self.addEventListener("fetch", (event) => {
   if (url.pathname.endsWith("/version.json") || url.pathname.endsWith("/sw.js")) return;
 
   if (req.mode === "navigate") {
-    const offline = () => new Response(PAGE_HTML, { headers: { "Content-Type": "text/html; charset=utf-8" } });
-    event.respondWith(fetch(req, { cache: "no-cache" }).then((res) => res.status >= 500 ? offline() : res, offline));
+    const saved = () => new Response(PAGE_HTML, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+    const online = fetch(req, { cache: "no-cache" }).then((res) => (res.status >= 500 ? saved() : res), saved);
+    // A reload means someone (or the update check) wants the newest page, so give it more time.
+    const wait = req.cache === "no-cache" || req.cache === "reload" ? PATIENCE_RELOAD : PATIENCE;
+    event.respondWith(Promise.race([online, new Promise((r) => setTimeout(() => r(saved()), wait))]));
     return;
   }
 
@@ -58,7 +75,7 @@ self.addEventListener("fetch", (event) => {
         (hit) =>
           hit ||
           fetch(req).then((res) => {
-            if (res.ok && url.pathname.includes("/assets/") && !(res.headers.get("content-type") || "").includes("text/html")) {
+            if (usable(res) && url.pathname.includes("/assets/")) {
               const copy = res.clone();
               event.waitUntil(caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {}));
             }

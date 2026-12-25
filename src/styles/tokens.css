@@ -18,8 +18,8 @@
 
   --bg-glass: rgba(11, 11, 13, 0.85);
   --bg-bnav: rgba(15, 15, 17, 0.94);
-  --bg-chip-glass: rgba(11, 11, 13, 0.78);
-  --bg-actions: rgba(11, 11, 13, 0.86);
+  --bg-chip-glass: rgba(11, 11, 13, 0.84);
+  --bg-actions: rgba(11, 11, 13, 0.92);
   --bg-scrim: rgba(0, 0, 0, 0.55);
   --bg-backdrop: rgba(3, 3, 4, 0.72);
   --sheet-fade: rgba(15, 15, 17, 0.3);
@@ -114,8 +114,8 @@
 
   --bg-glass: rgba(255, 255, 255, 0.86);
   --bg-bnav: rgba(246, 246, 247, 0.94);
-  --bg-chip-glass: rgba(255, 255, 255, 0.88);
-  --bg-actions: rgba(255, 255, 255, 0.92);
+  --bg-chip-glass: rgba(255, 255, 255, 0.93);
+  --bg-actions: rgba(255, 255, 255, 0.96);
   --bg-scrim: rgba(17, 17, 19, 0.35);
   --bg-backdrop: rgba(17, 17, 19, 0.36);
   --sheet-fade: rgba(255, 255, 255, 0.55);

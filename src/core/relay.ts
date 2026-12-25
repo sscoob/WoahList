@@ -60,7 +60,7 @@ export async function publish(ev: Event): Promise<boolean> {
 
 const ready = new Set<string>();
 /** Live subscription for every watchlist tag at once. Stored docs arrive first, then live updates. */
-export function subscribe(tags: string[], onEvent: (ev: Event) => void, onEose?: () => void): () => void {
+export function subscribe(tags: string[], onEvent: (ev: Event) => void, onEose?: () => void, have?: (id: string) => boolean): () => void {
   if (!tags.length) return () => {};
   const filter = { kinds: [KIND_DOC, KIND_PRESENCE, KIND_SIGNAL], "#t": tags.map(tTag) };
   const pending = new Set(RELAYS);
@@ -88,6 +88,8 @@ export function subscribe(tags: string[], onEvent: (ev: Event) => void, onEose?:
         let active = true;
         sub = relay.subscribe([filter], {
           eoseTimeout: 13_000,
+          // Skips the slow signature check for events we already hold.
+          alreadyHaveEvent: have,
           onevent: onEvent,
           oneose() {
             if (stopped || !active) return;

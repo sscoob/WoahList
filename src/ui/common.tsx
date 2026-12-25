@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import type { ComponentChildren, RefObject } from "preact";
+import { h, type Component, type ComponentChildren, type FunctionComponent, type RefObject } from "preact";
 import { BookImage, BookOpen, BookText, Film, Flag, Gamepad2, Mountain, Plane, Shapes, Target, Tv, Users, Utensils, Video, Sparkles, X } from "lucide-preact";
-import { colorOf, fmtRating, ratingColor, type BucketCat, type Cat } from "../core/model";
+import { COLORS, colorOf, fmtRating, ratingColor, type BucketCat, type Cat } from "../core/model";
+import { prettyHost } from "../core/match";
 import { app, closeModal, toast, useApp } from "../core/store";
 import type { Mood } from "../core/mascot";
 import { sfx } from "../core/sfx";
@@ -12,6 +13,21 @@ export const reduceMotion = () => !!app.get().settings.calm || typeof matchMedia
 
 export function cx(...c: (string | false | null | undefined)[]) {
   return c.filter(Boolean).join(" ");
+}
+
+/** Skips drawing a component when none of its props changed. */
+export function pure<P extends object>(C: (props: P) => ComponentChildren) {
+  function Pure(this: Component<P>, props: P) {
+    this.shouldComponentUpdate = (next) => {
+      const now = this.props as Record<string, unknown>;
+      const then = next as Record<string, unknown>;
+      for (const k in now) if (!(k in then)) return true;
+      for (const k in then) if (now[k] !== then[k]) return true;
+      return false;
+    };
+    return h(C as FunctionComponent<P>, props);
+  }
+  return Pure as unknown as FunctionComponent<P>;
 }
 
 export async function copyText(value: string) {
@@ -153,6 +169,8 @@ export function RatingChip({ value, count, size = "md" }: { value: number | null
   );
 }
 
+const SHORT_DATE = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+const LONG_DATE = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" });
 export function timeAgo(ms: number, now = Date.now()) {
   const s = Math.max(0, Math.round((now - ms) / 1000));
   if (s < 45) return "just now";
@@ -162,7 +180,7 @@ export function timeAgo(ms: number, now = Date.now()) {
   if (h < 24) return `${h}h ago`;
   const d = Math.round(h / 24);
   if (d < 7) return `${d}d ago`;
-  return new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric", year: d > 300 ? "numeric" : undefined });
+  return (d > 300 ? LONG_DATE : SHORT_DATE).format(ms);
 }
 
 // ---------- tooltips ----------
@@ -366,31 +384,39 @@ export function centerOf(el: Element | null | undefined) {
 }
 
 // ---------- FLIP: smooth re-layout of keyed children ----------
-export function useFlip(ref: RefObject<HTMLElement | null>, dep?: string) {
-  const prev = useRef(new Map<string, { x: number; y: number }>());
-  const lastDep = useRef<string | undefined>(undefined);
+function spots(el: HTMLElement) {
+  const out = new Map<string, { x: number; y: number }>();
+  for (const child of el.children as unknown as Iterable<HTMLElement>) {
+    const id = child.dataset.flip;
+    if (id) out.set(id, { x: child.offsetLeft, y: child.offsetTop });
+  }
+  return out;
+}
+
+/** `dep` names the current order. Nothing is measured until it changes. */
+export function useFlip(ref: RefObject<HTMLElement | null>, dep: string) {
+  const last = useRef(dep);
+  const before = useRef<ReturnType<typeof spots> | null>(null);
+  // While drawing, the page still shows the old order, so this is the moment to look at it.
+  if (dep !== last.current && !before.current && ref.current && !reduceMotion()) before.current = spots(ref.current);
   useLayoutEffect(() => {
-    if (dep !== undefined && dep === lastDep.current) return;
-    lastDep.current = dep;
+    if (dep === last.current) return;
+    last.current = dep;
+    const old = before.current;
+    before.current = null;
     const el = ref.current;
-    if (!el || reduceMotion()) {
-      prev.current.clear();
-      return;
-    }
-    const next = new Map<string, { x: number; y: number }>();
-    const children = Array.from(el.children) as HTMLElement[];
-    for (const child of children) {
-      const id = child.dataset.flip;
-      if (!id) continue;
-      const pos = { x: child.offsetLeft, y: child.offsetTop };
-      next.set(id, pos);
-    }
+    if (!el || !old?.size) return;
     // Finish every layout read before the first animation writes styles.
-    if (prev.current.size) for (const child of children) {
-      const id = child.dataset.flip;
-      if (!id) continue;
-      const pos = next.get(id)!;
-      const p = prev.current.get(id);
+    const now = spots(el);
+    const first = el.firstElementChild as HTMLElement | null;
+    const shift = first ? first.getBoundingClientRect().top - first.offsetTop : 0;
+    const near = (y: number) => y + shift > -400 && y + shift < innerHeight + 100;
+    for (const child of [...el.children] as HTMLElement[]) {
+      const pos = now.get(child.dataset.flip ?? "");
+      if (!pos) continue;
+      const p = old.get(child.dataset.flip!);
+      // Nobody sees cards move far below the screen.
+      if (!near(pos.y) && !(p && near(p.y))) continue;
       if (p) {
         const dx = p.x - pos.x;
         const dy = p.y - pos.y;
@@ -406,9 +432,36 @@ export function useFlip(ref: RefObject<HTMLElement | null>, dep?: string) {
         });
       }
     }
-    prev.current = next;
   });
 }
+
+/** Long lists are drawn in pieces: enough for the screen first, the rest as you scroll near it. */
+export function useWindow(total: number, step: number) {
+  const list = useRef<HTMLDivElement>(null);
+  const rest = useRef<HTMLDivElement>(null);
+  const [limit, setLimit] = useState(step);
+  const per = useRef(0);
+  const shown = Math.min(total, limit);
+  useEffect(() => {
+    if (shown >= total || !rest.current) return;
+    const root = rest.current.closest(".content");
+    const io = new IntersectionObserver(([e]) => {
+      const height = list.current?.offsetHeight ?? 0;
+      if (!height || !rest.current) return;
+      per.current = height / shown;
+      rest.current.style.height = `${Math.round((total - shown) * per.current)}px`;
+      if (!e.isIntersecting) return;
+      // Dragging the scrollbar can land far below what is drawn, so catch up in one go.
+      const missing = (root?.getBoundingClientRect().bottom ?? innerHeight) + AHEAD - e.boundingClientRect.top;
+      setLimit(shown + Math.max(step, Math.ceil(missing / per.current)));
+    }, { root, rootMargin: `0px 0px ${AHEAD}px 0px` });
+    io.observe(rest.current);
+    return () => io.disconnect();
+  }, [shown, total]);
+  const spacer = shown < total && <div ref={rest} class="list-rest" aria-hidden="true" style={{ height: `${Math.round((total - shown) * per.current)}px` }} />;
+  return { list, shown, spacer };
+}
+const AHEAD = 900;
 
 /** Tracks an active child's offset rect and re-measures on container resize. */
 export function useActiveRect(ref: RefObject<HTMLElement | null>, selector: string, deps: unknown[]) {
@@ -446,6 +499,32 @@ export function navigateChoices(e: KeyboardEvent) {
   const next = e.key === "Home" ? 0 : e.key === "End" ? choices.length - 1 : (i + delta + choices.length) % choices.length;
   choices[next].focus();
   if (next !== i) choices[next].click();
+}
+
+export function favicon(url: string) {
+  return `https://www.google.com/s2/favicons?sz=64&domain=${encodeURIComponent(prettyHost(url))}`;
+}
+
+export function ColorRow({ value, onChange }: { value: number; onChange: (c: number) => void }) {
+  return (
+    <div class="colors" role="radiogroup" aria-label="Color">
+      {COLORS.map((c, i) => (
+        <button
+          type="button"
+          key={c}
+          role="radio"
+          aria-checked={value === i}
+          aria-label={`Color ${i + 1}`}
+          class={cx("swatch", value === i && "is-on")}
+          style={{ background: c }}
+          onClick={() => {
+            onChange(i);
+            sfx.tap();
+          }}
+        />
+      ))}
+    </div>
+  );
 }
 
 export function DlgHead({ title, sub }: { title: string; sub?: ComponentChildren }) {

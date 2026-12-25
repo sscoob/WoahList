@@ -291,7 +291,19 @@ export interface RoomView {
 export const shelfItems = (view: RoomView, shelf: Shelf) =>
   shelf === "read" ? view.readByStatus : shelf === "bucket" ? view.bucketByStatus : view.watchByStatus;
 
-export function deriveView(win: Map<string, Winner>): RoomView {
+/** Same content, whatever the order of the keys. */
+function same(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || !a || !b || Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((k) => k in b && same(a[k as keyof typeof a], b[k as keyof typeof b]));
+}
+
+/** The old array when it holds exactly the same things. */
+const keep = <T>(old: T[] | undefined, now: T[]) => (old && old.length === now.length && now.every((x, i) => x === old[i]) ? old : now);
+
+/** Everything that didn't change keeps its identity from `prev`, so the screen only redraws what did. */
+export function deriveView(win: Map<string, Winner>, prev?: RoomView): RoomView {
   let maxT = 0;
   const bases = new Map<string, Winner>();
   const statuses = new Map<string, Winner>();
@@ -357,7 +369,7 @@ export function deriveView(win: Map<string, Winner>): RoomView {
     }
   }
 
-  const items: Item[] = [];
+  let items: Item[] = [];
   const byId = new Map<string, Item>();
   const byStatus: Record<Status, Item[]> = { next: [], watching: [], backlog: [], done: [] };
   for (const [id, w] of bases) {
@@ -369,7 +381,7 @@ export function deriveView(win: Map<string, Winner>): RoomView {
     const vals = Object.values(r);
     const pw = progresses.get(id);
     const prog = (pw?.v as ProgressVal | null | undefined) ?? undefined;
-    const item: Item = {
+    let item: Item = {
       ...base,
       id,
       status,
@@ -381,6 +393,8 @@ export function deriveView(win: Map<string, Winner>): RoomView {
       avg: vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null,
       ...(prog ? { progress: prog, progressBy: pw!.by, progressAt: pw!.t } : {}),
     };
+    const old = prev?.byId.get(id);
+    if (old && same(old, item)) item = old;
     items.push(item);
     byId.set(id, item);
     byStatus[status.st].push(item);
@@ -399,6 +413,16 @@ export function deriveView(win: Map<string, Winner>): RoomView {
   }
   sites.sort((a, b) => a.t - b.t || a.id.localeCompare(b.id));
   members.sort((a, b) => a.name.localeCompare(b.name));
+  const sameMembers = !!prev && same(prev.members, members);
+  if (prev) {
+    items = keep(prev.items, items);
+    for (const st of STATUSES) {
+      byStatus[st] = keep(prev.byStatus[st], byStatus[st]);
+      watchByStatus[st] = keep(prev.watchByStatus[st], watchByStatus[st]);
+      readByStatus[st] = keep(prev.readByStatus[st], readByStatus[st]);
+      bucketByStatus[st] = keep(prev.bucketByStatus[st], bucketByStatus[st]);
+    }
+  }
 
   // Activity: the latest write of every register, as a readable feed.
   const activity: Act[] = [];
@@ -458,9 +482,9 @@ export function deriveView(win: Map<string, Winner>): RoomView {
     watchByStatus,
     readByStatus,
     bucketByStatus,
-    sites,
-    members,
-    memberMap: new Map(members.map((m) => [m.pub, m])),
+    sites: prev && same(prev.sites, sites) ? prev.sites : sites,
+    members: sameMembers ? prev.members : members,
+    memberMap: sameMembers ? prev.memberMap : new Map(members.map((m) => [m.pub, m])),
     activity,
     turn: (win.get("turn")?.v as Helper | null | undefined) ?? null,
     maxT,

@@ -83,7 +83,12 @@ try {
   step("a famous movie + a light novel + a book");
   await a.getByLabel("Search").fill("the batman");
   await settle(a);
-  const first = await resRows(a).first().innerText();
+  // The movie catalog can answer later than the others.
+  let first = "";
+  for (let i = 0; i < 40 && !/2022/.test(first); i++) {
+    if (i) await a.waitForTimeout(250);
+    first = await resRows(a).first().innerText();
+  }
   if (!/The Batman/.test(first) || !/2022/.test(first)) throw new Error("The Batman 2022 not first: " + first);
   await resRows(a).first().click();
   await a.getByLabel("Search").fill("mushoku tensei novel");

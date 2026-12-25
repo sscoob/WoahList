@@ -32,7 +32,7 @@ import { shelfItems } from "../core/crdt";
 import { sfx } from "../core/sfx";
 import { Avatar, cx, tip, useActiveRect } from "./common";
 import { promptInstall } from "./install";
-import { LivePill, useLives } from "./Stream";
+import { LivePill, useLives } from "./Lives";
 import { stopStream, watch } from "../core/stream";
 import { useCallers } from "./Voice";
 

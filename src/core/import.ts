@@ -1,6 +1,6 @@
 import { cleanItemFields, cleanProgress, cleanSite, type ItemFields, type RoomView } from "./crdt";
 import { catOf, normalizeTags, STATUSES, type Cat, type ProgressVal, type Site, type Status } from "./model";
-import { catsMatch, norm } from "./search";
+import { catsMatch, norm } from "./match";
 
 interface BackupItem extends ItemFields {
   id: string;
