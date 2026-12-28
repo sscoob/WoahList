@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ArrowUp, ArrowUpDown, BookOpen, Check, CheckSquare, ChevronDown, CircleCheck, CircleDashed, CirclePlay, Compass, Dices, ExternalLink, LayoutGrid, List, ListOrdered, MapPin, Plus, Sparkles, Trash, X } from "lucide-preact";
 import { app, channelFor, openModal, toast, useApp, type Channel } from "../core/store";
 import { batchRemoveItems, batchRestoreItems, batchSetStatus, getRoom, moveInNext, reorderNext, setProgress, setStatus, toggleVote, updateSettings } from "../core/engine";
@@ -76,6 +76,7 @@ export function Board({ tag, view, shelf, status, filter, clearFilter, onJump }:
   clearFilter: () => void; onJump: (channel: Channel) => void;
 }) {
   const me = useApp((s) => s.me?.pub ?? "");
+  const blind = useApp((s) => !!s.settings.blind);
   const Entry = shelf === "bucket" ? BucketCard : Card;
   const isBucket = shelf === "bucket";
   const compact = useApp((s) => !isBucket && s.settings.layout === "list");
@@ -154,8 +155,12 @@ export function Board({ tag, view, shelf, status, filter, clearFilter, onJump }:
 
   const order = useMemo(() => shown.map((i) => i.id).join(","), [shown]);
   const shownIds = useMemo(() => shown.map((i) => i.id), [shown]);
+  const prevFilter = useRef(f);
   const { list: gridRef, shown: drawn, spacer } = useWindow(shown.length, STEP);
-  useFlip(gridRef, compact ? "list:" + order : order);
+  useFlip(gridRef, compact ? "list:" + order : order, f === prevFilter.current);
+  useLayoutEffect(() => {
+    prevFilter.current = f;
+  }, [f]);
   useTilt(gridRef, `${shelf}${status}${compact}${!shown.length}`);
   // Keep multi-select clean when items disappear or the user hits Escape.
   useEffect(() => {
@@ -474,7 +479,7 @@ export function Board({ tag, view, shelf, status, filter, clearFilter, onJump }:
         />
       ) : (
         <div
-          class={cx(isBucket ? "bucket-list" : compact ? "compact-list" : "grid", selecting && "is-selecting")}
+          class={cx(isBucket ? "bucket-list" : compact ? "compact-list" : "grid", selecting && "is-selecting", !!f && "is-filtering")}
           onKeyDown={(e) => {
             if (!canDrag || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
             if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
@@ -501,6 +506,7 @@ export function Board({ tag, view, shelf, status, filter, clearFilter, onJump }:
           {(drawn < shown.length ? shown.slice(0, drawn) : shown).map((item, i) => (
             <Entry
               me={me}
+              blind={blind}
               key={item.id}
               tag={tag}
               item={item}
@@ -603,6 +609,7 @@ function BucketMeter({ stats }: { stats: { total: number; done: number; pct: num
 
 interface CardProps {
   me: string;
+  blind: boolean;
   tag: string;
   item: Item;
   /** Place in the entrance wave. */
@@ -633,6 +640,7 @@ const BucketCard = pure(function BucketCard(props: CardProps) {
   const { item, tag, members, me } = props;
   const isDone = item.status.st === "done";
   const count = Object.keys(item.ratings).length;
+  const hideScore = props.blind && item.ratings[me] === undefined && count > 0;
   const ref = useRef<HTMLDivElement>(null);
 
   const toggleCheck = (e: Event) => {
@@ -710,7 +718,11 @@ const BucketCard = pure(function BucketCard(props: CardProps) {
         <div class="bcard-head">
           {props.rank !== undefined && <span class="bcard-rank">#{props.rank}</span>}
           <span class="bcard-title">{item.title}</span>
-          {item.avg !== null && <RatingChip value={item.avg} count={count} size="sm" />}
+          {hideScore ? (
+            <span class="rchip rchip--sm rchip--blind" title="Rate to reveal">?</span>
+          ) : (
+            item.avg !== null && <RatingChip value={item.avg} count={count} size="sm" />
+          )}
         </div>
         {(item.sub || item.bcat || item.progress?.at || item.tags.length > 0) && (
           <div class="bcard-meta">
@@ -799,7 +811,8 @@ const Card = pure(function Card(props: CardProps) {
   const mine = item.ratings[me];
   const raters = Object.keys(item.ratings);
   const count = raters.length;
-  const gold = !compact && item.avg !== null && item.avg >= 10;
+  const hideScore = props.blind && mine === undefined && count > 0;
+  const gold = !compact && !hideScore && item.avg !== null && item.avg >= 10;
   const ref = useRef<HTMLDivElement>(null);
   const moving = useRef(false);
   const cat = catOf(item);
@@ -809,7 +822,11 @@ const Card = pure(function Card(props: CardProps) {
       <span>{[item.year, CAT_LABEL[cat]].filter(Boolean).join(" · ")}</span>
     </div>
   );
-  const score = item.avg !== null && <RatingChip value={item.avg} count={count} size="sm" />;
+  const score = hideScore ? (
+    <span class="rchip rchip--sm rchip--blind" title="Rate to reveal">?</span>
+  ) : (
+    item.avg !== null && <RatingChip value={item.avg} count={count} size="sm" />
+  );
 
   return (
     <div
@@ -894,7 +911,7 @@ const Card = pure(function Card(props: CardProps) {
               title={item.progress.note ? `${item.progress.at} — ${item.progress.note}` : item.progress.at}
               onClick={() => {
                 sfx.open();
-                openModal({ type: "item", id: item.id });
+                openModal({ type: "item", id: item.id, ids: props.acts.current.ids });
               }}
             >
               {item.progress.at}

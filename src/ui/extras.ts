@@ -2,3 +2,4 @@
 export { DialogBody } from "./Dialogs";
 export { MiniPlayer, StreamStage } from "./Stream";
 export { StatsPanel } from "./StatsPanel";
+export { TierList } from "./TierList";

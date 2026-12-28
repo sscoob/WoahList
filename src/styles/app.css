@@ -6573,3 +6573,308 @@ button.side-cat:hover {
     display: none;
   }
 }
+
+/* ==================== v1.6.0: tier list, spoiler-free ratings, edit & filter speed ==================== */
+.is-filtering :is(.card, .bcard) {
+  animation: none;
+}
+
+.rchip--blind {
+  --rc: var(--muted);
+  color: var(--muted) !important;
+  background: var(--rchip-bg-base);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+  min-width: 24px;
+  justify-content: center;
+}
+
+.sheet-sec-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.blind-toggle {
+  color: var(--faint);
+}
+.blind-toggle.is-on {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
+.blind-box {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--bg-elev);
+  border: 1px dashed var(--line-strong);
+  animation: fade-up 0.24s var(--ease) backwards;
+}
+.blind-box > svg {
+  flex: none;
+  color: var(--accent-text);
+}
+.blind-box-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.blind-box-text b {
+  font-size: 13.5px;
+  font-weight: 650;
+}
+.blind-box-text small {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.edit-row-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.stats-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.stats-tiers-link {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--accent-text);
+}
+
+/* Tier list */
+.people:has(.tiers-panel) {
+  max-width: 960px;
+}
+.people:has(.tiers-panel) .people-seg {
+  max-width: 640px;
+}
+.tiers-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.tiers-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 16px;
+  flex-wrap: wrap;
+}
+.tiers-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 320px;
+}
+.tiers-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.tier-who-chip {
+  padding-left: 5px;
+  gap: 6px;
+}
+.tier-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tier-band {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  gap: 12px;
+  padding: 10px;
+  border-radius: 16px;
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  box-shadow: var(--highlight);
+  animation: fade-up 0.3s var(--ease) calc(var(--i, 0) * 40ms) backwards;
+  contain: layout style;
+}
+.tier-band--woah {
+  border-color: var(--accent-line);
+  background: linear-gradient(90deg, var(--accent-tint), var(--bg-elev) 36%);
+}
+.tier-badge {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 112px;
+  padding: 10px 6px;
+  border-radius: 11px;
+  text-align: center;
+  background: var(--bg-elev-2);
+  border: 1px solid var(--line);
+  user-select: none;
+}
+.tier-badge b {
+  font-size: 26px;
+  font-weight: 900;
+  line-height: 1;
+  letter-spacing: -0.03em;
+}
+.tier-badge small {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.tier-band--woah .tier-badge {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--accent-ink);
+}
+.tier-band--woah .tier-badge b {
+  font-size: 18px;
+  letter-spacing: -0.02em;
+}
+.tier-band--woah .tier-badge small {
+  color: color-mix(in srgb, var(--accent-ink) 72%, transparent);
+}
+.tier-band--s .tier-badge {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent-text);
+}
+.tier-band--s .tier-badge small {
+  color: var(--accent-text);
+  opacity: 0.78;
+}
+.tier-band--a .tier-badge {
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+.tier-band--b .tier-badge {
+  color: var(--text);
+}
+.tier-band--c .tier-badge,
+.tier-band--d .tier-badge {
+  color: var(--muted);
+}
+.tier-band--f .tier-badge {
+  background: var(--neg-soft);
+  border-color: color-mix(in srgb, var(--neg) 38%, transparent);
+  color: var(--neg-text);
+}
+.tier-band--f .tier-badge small {
+  color: var(--neg-text);
+  opacity: 0.8;
+}
+
+.tier-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(84px, 96px));
+  gap: 8px;
+  align-content: start;
+}
+.tier-tile {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  border-radius: 9px;
+  overflow: hidden;
+  background: var(--bg-elev-2);
+  box-shadow: 0 0 0 1px var(--line);
+  transition: transform var(--t-fast) var(--spring), box-shadow var(--t-fast);
+}
+.tier-tile:hover {
+  transform: translateY(-3px) scale(1.02);
+  box-shadow: var(--shadow-card);
+  z-index: 2;
+}
+.tier-tile:active {
+  transform: scale(0.97);
+}
+.tier-tile.is-gold {
+  box-shadow: 0 0 0 1.5px var(--accent);
+}
+.tier-tile .poster {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+}
+.tier-tile .poster-fallback {
+  padding: 6px 6px 28px;
+}
+.tier-tile .poster-fallback span {
+  font-size: 11px;
+  line-height: 1.2;
+}
+.tier-tile .poster-letter {
+  font-size: 32px;
+}
+.tier-goal {
+  width: 100%;
+  height: 100%;
+  padding: 8px 6px 26px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  text-align: center;
+  background: linear-gradient(160deg, var(--accent-soft), var(--bg-elev-2));
+  color: var(--accent-text);
+}
+.tier-goal span {
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.22;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.tier-score {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  pointer-events: none;
+}
+
+@media (max-width: 620px) {
+  .edit-row-2 {
+    grid-template-columns: 1fr;
+  }
+  .blind-box {
+    flex-wrap: wrap;
+  }
+  .blind-box .btn {
+    margin-left: auto;
+  }
+}
+
+@media (max-width: 560px) {
+  .tier-band {
+    grid-template-columns: 1fr;
+    gap: 8px;
+    padding: 9px;
+  }
+  .tier-badge {
+    flex-direction: row;
+    justify-content: space-between;
+    min-height: 36px;
+    padding: 6px 12px;
+  }
+  .tier-badge b {
+    font-size: 17px;
+  }
+  .tier-tiles {
+    grid-template-columns: repeat(auto-fill, minmax(74px, 1fr));
+    gap: 7px;
+  }
+}

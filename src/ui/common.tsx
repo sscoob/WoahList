@@ -394,18 +394,18 @@ function spots(el: HTMLElement) {
 }
 
 /** `dep` names the current order. Nothing is measured until it changes. */
-export function useFlip(ref: RefObject<HTMLElement | null>, dep: string) {
+export function useFlip(ref: RefObject<HTMLElement | null>, dep: string, animate = true) {
   const last = useRef(dep);
   const before = useRef<ReturnType<typeof spots> | null>(null);
   // While drawing, the page still shows the old order, so this is the moment to look at it.
-  if (dep !== last.current && !before.current && ref.current && !reduceMotion()) before.current = spots(ref.current);
+  if (dep !== last.current && !before.current && animate && ref.current && !reduceMotion()) before.current = spots(ref.current);
   useLayoutEffect(() => {
     if (dep === last.current) return;
     last.current = dep;
     const old = before.current;
     before.current = null;
     const el = ref.current;
-    if (!el || !old?.size) return;
+    if (!animate || !el || !old?.size) return;
     // Finish every layout read before the first animation writes styles.
     const now = spots(el);
     const first = el.firstElementChild as HTMLElement | null;

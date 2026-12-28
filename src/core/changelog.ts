@@ -1,6 +1,16 @@
 // Newest first. The first note of the current version shows in the "Updated" toast.
 export const CHANGELOG: { version: string; date: string; notes: string[] }[] = [
   {
+    version: "1.6.0",
+    date: "2026-12-28",
+    notes: [
+      "Crew Tier List in People: see every rated title ranked from WOAH (11) to F, switch between Everyone or any friend, filter by list, and save it as a picture.",
+      "Spoiler-free ratings: turn on the eye toggle in any title or Settings to hide friends' scores until you rate it yourself.",
+      "Copy any title or bucket goal straight into another of your lists in one tap, or add a custom poster link and note in Edit.",
+      "Typing in the board filter is noticeably snappier on big lists.",
+    ],
+  },
+  {
     version: "1.5.0",
     date: "2026-12-25",
     notes: [

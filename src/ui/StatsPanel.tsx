@@ -5,7 +5,7 @@ import { go } from "../core/engine";
 import { catOf, colorOf, fmtRating } from "../core/model";
 import { sfx } from "../core/sfx";
 import { computeRoomStats, type MemberStat } from "../core/stats";
-import { channelFor, openModal, useApp } from "../core/store";
+import { app, channelFor, openModal, useApp } from "../core/store";
 import { RecapButton } from "./RecapButton";
 import { Avatar, BucketIcon, CountUp, Empty, Poster, KindIcon, RatingChip, cx } from "./common";
 
@@ -163,8 +163,20 @@ export function StatsPanel({ tag, view }: { tag: string; view: RoomView }) {
       {stats.hallOfFame.length > 0 && (
         <section class="stats-card" style={{ "--i": 3 }}>
           <div class="stats-head">
-            <h3>Hall of fame</h3>
-            <Trophy size={15} class="stats-amber" />
+            <h3 class="stats-title">
+              <Trophy size={15} class="stats-amber" />
+              Hall of fame
+            </h3>
+            <button
+              type="button"
+              class="link-btn stats-tiers-link"
+              onClick={() => {
+                sfx.tap();
+                app.set({ peopleTab: "tiers" });
+              }}
+            >
+              Full tier list
+            </button>
           </div>
           <div class={`fame fame--${stats.hallOfFame.length}`}>
             {stats.hallOfFame.map((item, idx) => (

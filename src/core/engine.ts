@@ -1399,7 +1399,7 @@ export function addBucketItem(
   return id;
 }
 
-export function editItem(tag: string, item: Item, patch: Partial<Pick<ItemBase, "title" | "url" | "kind" | "fmt" | "bcat" | "sub" | "year">>) {
+export function editItem(tag: string, item: Item, patch: Partial<Pick<ItemBase, "title" | "url" | "kind" | "fmt" | "bcat" | "sub" | "year" | "poster">>) {
   const base: ItemBase = {
     title: item.title,
     kind: item.kind,
@@ -1418,10 +1418,49 @@ export function editItem(tag: string, item: Item, patch: Partial<Pick<ItemBase, 
   if (!base.url) delete base.url;
   if (!base.sub) delete base.sub;
   if (!base.year) delete base.year;
+  if (!base.poster) delete base.poster;
   if (!base.fmt || base.kind !== "book") delete base.fmt;
   if (!base.bucket) delete base.bcat;
   else if (!base.bcat) delete base.bcat;
   write(tag, [["i:" + item.id, base]]);
+}
+
+export type CopyItemResult = { ok: true; id: string; status: Status } | { ok: false; reason: "missing" | "exists" };
+
+/** Copies a title or bucket goal (with its tags) into another list, skipping duplicates. */
+export function copyItemToRoom(fromTag: string, toTag: string, itemId: string, st?: Status): CopyItemResult {
+  if (!me || fromTag === toTag) return { ok: false, reason: "missing" };
+  const from = getRoom(fromTag);
+  const to = getRoom(toTag);
+  const toRt = rooms.get(toTag);
+  const item = from?.byId.get(itemId);
+  if (!from || !to || !toRt || !item) return { ok: false, reason: "missing" };
+  if (to.byId.has(item.id) || to.items.some((other) => sameWork(other, item))) return { ok: false, reason: "exists" };
+  const id = item.src ? item.id : (item.bucket ? "b" : "c") + hex(randomBytes(6));
+  const now = Date.now();
+  const targetSt: Status = st ?? (item.status.st === "done" ? "backlog" : item.status.st);
+  const base: ItemBase = {
+    title: item.title,
+    kind: item.kind,
+    by: me.pub,
+    at: now,
+    ...(item.fmt ? { fmt: item.fmt } : {}),
+    ...(item.bucket ? { bucket: true } : {}),
+    ...(item.bucket && item.bcat ? { bcat: item.bcat } : {}),
+    ...(item.year ? { year: item.year } : {}),
+    ...(item.poster ? { poster: item.poster } : {}),
+    ...(item.url ? { url: item.url } : {}),
+    ...(item.sub ? { sub: item.sub } : {}),
+    ...(item.src ? { src: item.src } : {}),
+  };
+  const entries: [string, unknown][] = [
+    ["i:" + id, base],
+    ["s:" + id, { st: targetSt, at: now, q: appendPosition(toTag, targetSt, now) }],
+  ];
+  if (item.tags.length) entries.push(["t:" + id, item.tags]);
+  if (toRt.data.mine["d:" + id] || Object.values(toRt.data.parts).some((p) => p.regs["d:" + id])) entries.push(["d:" + id, false]);
+  write(toTag, entries);
+  return { ok: true, id, status: targetSt };
 }
 
 export function setStatus(tag: string, id: string, st: Status) {

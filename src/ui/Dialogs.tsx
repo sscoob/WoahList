@@ -620,6 +620,7 @@ function SettingsDialog() {
           </div>
         )}
 
+        <Toggle title="Spoiler-free ratings" hint="Hide friends' scores until you rate a title" on={!!settings.blind} set={(blind) => updateSettings({ blind })} />
         <Toggle title="Mascot pop-ups" hint="The little face cheers on big moments" on={settings.peek !== false} set={(peek) => updateSettings({ peek })} />
         <Toggle title="Less motion" hint="Turns off most animations" on={!!settings.calm} set={(calm) => updateSettings({ calm })} />
 

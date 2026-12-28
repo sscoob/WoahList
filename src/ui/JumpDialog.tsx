@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { ArrowRight, Clapperboard, Keyboard, KeyRound, Mic, MicOff, Moon, Phone, PhoneOff, Plus, ScreenShare, Search, Sparkles, Sun, UserPlus, X } from "lucide-preact";
+import { ArrowRight, BarChart3, Clapperboard, Keyboard, KeyRound, Layers, Mic, MicOff, Moon, Phone, PhoneOff, Plus, ScreenShare, Search, Sparkles, Sun, UserPlus, X } from "lucide-preact";
 import { app, channelFor, closeModal, openModal, TOGETHER, useApp, type Channel } from "../core/store";
 import { go, updateSettings } from "../core/engine";
 import { canTalk, joinVoice, leaveVoice, toggleMute } from "../core/voice";
@@ -174,6 +174,30 @@ export function JumpDialog() {
             },
           ]
         : []),
+      {
+        key: "act:tiers",
+        title: "Open Tier list",
+        sub: "See everyone's ratings ranked from WOAH to F",
+        keys: "tier list rank s tier woah ratings image export",
+        icon: Layers,
+        run: () => {
+          sfx.tap();
+          app.set({ peopleTab: "tiers" });
+          go(tag, "people");
+        },
+      },
+      {
+        key: "act:stats",
+        title: "Open Crew stats",
+        sub: "Awards, taste match, rating spread and shelf progress",
+        keys: "crew stats awards taste match podium analytics",
+        icon: BarChart3,
+        run: () => {
+          sfx.tap();
+          app.set({ peopleTab: "stats" });
+          go(tag, "people");
+        },
+      },
       {
         key: "act:reset",
         title: "Reset invite link",

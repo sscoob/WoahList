@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from "preact/hooks";
 import { ChevronDown, Hand, Pencil, Plus, RotateCcw, UserMinus, UserPlus } from "lucide-preact";
-import { isOnline, openModal, toast, useApp } from "../core/store";
+import { app, isOnline, openModal, toast, useApp } from "../core/store";
 import { go, restoreItem, saveSite } from "../core/engine";
 import { watch } from "../core/stream";
 import { sendBoop } from "../core/boop";
@@ -11,7 +11,7 @@ import { prettyHost } from "../core/match";
 import { sfx } from "../core/sfx";
 import { Avatar, Empty, RatingChip, cx, favicon, navigateChoices, timeAgo, tip, useActiveRect, useFlip, reduceMotion } from "./common";
 import { LivePill } from "./Lives";
-import { StatsPanel } from "./lazy";
+import { StatsPanel, TierList } from "./lazy";
 
 // ---------------- Sites ----------------
 const PRESETS = [
@@ -212,9 +212,15 @@ export function ActivityFeed({ tag, view }: { tag: string; view: RoomView }) {
 
 // ---------------- People ----------------
 export function People({ tag, view, compact = false }: { tag: string; view: RoomView; compact?: boolean }) {
-  const [tab, setTab] = useState<"members" | "stats">("members");
+  const tab = useApp((s) => s.peopleTab);
   const segRef = useRef<HTMLDivElement>(null);
   const seg = useActiveRect(segRef, ".seg-btn.is-active", [tab, compact]);
+  const pickTab = (next: "members" | "stats" | "tiers") => {
+    if (tab !== next) {
+      sfx.tap();
+      app.set({ peopleTab: next });
+    }
+  };
   return (
     <div class={cx("people", compact && "people--compact")}>
       {!compact && (
@@ -225,12 +231,7 @@ export function People({ tag, view, compact = false }: { tag: string; view: Room
             aria-selected={tab === "members"}
             tabIndex={tab === "members" ? 0 : -1}
             class={cx("seg-btn", tab === "members" && "is-active")}
-            onClick={() => {
-              if (tab !== "members") {
-                sfx.tap();
-                setTab("members");
-              }
-            }}
+            onClick={() => pickTab("members")}
           >
             Members
           </button>
@@ -239,18 +240,22 @@ export function People({ tag, view, compact = false }: { tag: string; view: Room
             aria-selected={tab === "stats"}
             tabIndex={tab === "stats" ? 0 : -1}
             class={cx("seg-btn", tab === "stats" && "is-active")}
-            onClick={() => {
-              if (tab !== "stats") {
-                sfx.tap();
-                setTab("stats");
-              }
-            }}
+            onClick={() => pickTab("stats")}
           >
             Crew stats
           </button>
+          <button
+            role="tab"
+            aria-selected={tab === "tiers"}
+            tabIndex={tab === "tiers" ? 0 : -1}
+            class={cx("seg-btn", tab === "tiers" && "is-active")}
+            onClick={() => pickTab("tiers")}
+          >
+            Tier list
+          </button>
         </div>
       )}
-      {!compact && tab === "stats" ? <StatsPanel tag={tag} view={view} /> : <Members tag={tag} view={view} compact={compact} />}
+      {!compact && tab === "stats" ? <StatsPanel tag={tag} view={view} /> : !compact && tab === "tiers" ? <TierList view={view} /> : <Members tag={tag} view={view} compact={compact} />}
     </div>
   );
 }

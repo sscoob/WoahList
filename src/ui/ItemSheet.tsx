@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { ArrowDown, ArrowUp, ArrowUpToLine, Check, ChevronLeft, ChevronRight, Clock, Copy, ExternalLink, MapPin, Pencil, Play, Trash, X } from "lucide-preact";
-import { closeModal, openModal, toast, useApp } from "../core/store";
-import { editItem, moveInNext, moveToTop, rate, removeItem, restoreItem, setProgress, setTags, setTake, setWatching, startParty } from "../core/engine";
+import { ArrowDown, ArrowUp, ArrowUpToLine, Check, ChevronLeft, ChevronRight, Clock, Copy, ExternalLink, Eye, EyeOff, FolderInput, MapPin, Pencil, Play, Trash, X } from "lucide-preact";
+import { channelFor, closeModal, openModal, toast, useApp } from "../core/store";
+import { copyItemToRoom, editItem, go, moveInNext, moveToTop, rate, removeItem, restoreItem, setProgress, setTags, setTake, setWatching, startParty, updateSettings } from "../core/engine";
 import { BUCKET_CATS, BUCKET_CAT_LABEL, CATS, CAT_LABEL, MAX_TAGS, STATUSES, SHELF_LABEL, SHELF_STATUS_INFO, shelfOf, bumpProgress, catOf, colorOf, isReading, normalizeTags, ratingLabel, splitCat, type BucketCat, type Cat, type Fmt, type Kind, type ProgressVal, type Status } from "../core/model";
 import { neighborIds } from "../core/board";
 import { safeUrl, shelfItems } from "../core/crdt";
@@ -67,10 +67,15 @@ function TagEditor({ tags, save, presets = MOODS }: { tags: string[]; save: (tag
 export function ItemSheet({ id, ids }: { id: string; ids?: string[] }) {
   const tag = useApp((s) => s.active);
   const view = useApp((s) => (s.active ? s.views[s.active] : undefined));
+  const order = useApp((s) => s.order);
+  const views = useApp((s) => s.views);
   const me = useApp((s) => s.me);
+  const blind = useApp((s) => !!s.settings.blind);
   const item = view?.byId.get(id);
   const [editing, setEditing] = useState(false);
   const [partyOpen, setPartyOpen] = useState(false);
+  const [copyOpen, setCopyOpen] = useState(false);
+  const [revealed, setRevealed] = useState(false);
   const [copiedTitle, setCopiedTitle] = useState(false);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const segRef = useRef<HTMLDivElement>(null);
@@ -80,6 +85,10 @@ export function ItemSheet({ id, ids }: { id: string; ids?: string[] }) {
   const nav = useMemo(
     () => (view ? neighborIds(ids, id, (itemId) => view.byId.has(itemId)) : { list: [], index: -1, prev: null, next: null }),
     [ids, id, view],
+  );
+  const otherRooms = useMemo(
+    () => order.filter((t) => t !== tag).map((t) => ({ tag: t, name: views[t]?.meta?.name ?? "Shared list", icon: views[t]?.meta?.icon ?? "" })),
+    [order, views, tag],
   );
 
   useEffect(() => () => clearTimeout(copyTimer.current), []);
@@ -117,6 +126,8 @@ export function ItemSheet({ id, ids }: { id: string; ids?: string[] }) {
   const others = view.members
     .filter((m) => m.pub !== me.pub && (!m.left || item.ratings[m.pub] !== undefined))
     .sort((a, b) => (item.ratings[b.pub] ?? -99) - (item.ratings[a.pub] ?? -99));
+  const ratedOthers = others.filter((m) => item.ratings[m.pub] !== undefined);
+  const hideRatings = blind && myRating === null && !revealed && ratedOthers.length > 0;
   const adder = view.memberMap.get(item.by);
   const mover = view.memberMap.get(item.statusBy);
   const progBy = item.progressBy ? view.memberMap.get(item.progressBy) : undefined;
@@ -201,9 +212,9 @@ export function ItemSheet({ id, ids }: { id: string; ids?: string[] }) {
             {item.status.st === "done" ? <Check size={24} strokeWidth={3} /> : <BucketIcon cat={item.bcat} size={22} />}
           </button>
         ) : (
-          <div class={cx("sheet-poster", item.avg !== null && item.avg >= 10 && "is-gold")} ref={posterRef}>
+          <div class={cx("sheet-poster", !hideRatings && item.avg !== null && item.avg >= 10 && "is-gold")} ref={posterRef}>
             <Poster src={item.poster} sharp={artOf(item).poster} title={item.title} kind={catOf(item)} />
-            {item.avg !== null && item.avg >= 10 && <span class="foil" aria-hidden="true" />}
+            {!hideRatings && item.avg !== null && item.avg >= 10 && <span class="foil" aria-hidden="true" />}
           </div>
         )}
         <div class="sheet-info">
@@ -281,14 +292,57 @@ export function ItemSheet({ id, ids }: { id: string; ids?: string[] }) {
                   onClick={() => {
                     sfx.tap();
                     setPartyOpen((v) => !v);
+                    setCopyOpen(false);
                   }}
                 >
                   <Clock size={14} /> Watch party
                 </button>}
+                {otherRooms.length > 0 && (
+                  <button
+                    class={cx("btn btn--sm", copyOpen ? "btn--primary" : "btn--ghost")}
+                    onClick={() => {
+                      sfx.tap();
+                      setCopyOpen((v) => !v);
+                      setPartyOpen(false);
+                    }}
+                  >
+                    <FolderInput size={14} /> Copy to list
+                  </button>
+                )}
                 <button class="icon-btn sheet-copy" onClick={() => void copyTitle()} {...tip(copiedTitle ? "Copied!" : "Copy title")}>
                   {copiedTitle ? <Check size={15} /> : <Copy size={15} />}
                 </button>
               </div>
+              {otherRooms.length > 0 && copyOpen && (
+                <div class="party-pick" role="group" aria-label="Copy to another list">
+                  <span class="party-pick-label">Copy to:</span>
+                  {otherRooms.map((r) => (
+                    <button
+                      key={r.tag}
+                      type="button"
+                      class="chip chip--pick"
+                      onClick={() => {
+                        const res = copyItemToRoom(tag, r.tag, item.id);
+                        setCopyOpen(false);
+                        if (!res.ok) {
+                          if (res.reason === "exists") toast(`Already in ${r.name}`);
+                          return;
+                        }
+                        sfx.success();
+                        const targetCh = channelFor(shelf, res.status);
+                        toast(`Copied ${item.title} to ${r.name}`, {
+                          kind: "ok",
+                          ms: 6000,
+                          action: { label: "View", run: () => go(r.tag, targetCh) },
+                        });
+                      }}
+                    >
+                      {r.icon && <span>{r.icon}</span>}
+                      {r.name}
+                    </button>
+                  ))}
+                </div>
+              )}
               {shelf === "watch" && partyOpen && (
                 <div class="party-pick" role="group" aria-label="Start a watch party">
                   <span class="party-pick-label">Start:</span>
@@ -424,8 +478,22 @@ export function ItemSheet({ id, ids }: { id: string; ids?: string[] }) {
 
         <section class="sheet-sec">
           <div class="sheet-sec-head">
-            <h4>Everyone</h4>
-            {item.avg !== null && (
+            <div class="sheet-sec-title">
+              <h4>Everyone</h4>
+              <button
+                type="button"
+                class={cx("icon-btn icon-btn--xs blind-toggle", blind && "is-on")}
+                aria-pressed={blind}
+                {...tip(blind ? "Spoiler-free is on (tap to show ratings right away)" : "Hide friends' ratings until you rate")}
+                onClick={() => {
+                  sfx.tap();
+                  updateSettings({ blind: !blind });
+                }}
+              >
+                {blind ? <EyeOff size={14} /> : <Eye size={14} />}
+              </button>
+            </div>
+            {!hideRatings && item.avg !== null && (
               <span class="sheet-avg">
                 Group <RatingChip value={item.avg} size="md" /> <small>{ratingLabel(Math.round(item.avg))}</small>
               </span>
@@ -433,20 +501,40 @@ export function ItemSheet({ id, ids }: { id: string; ids?: string[] }) {
           </div>
           <div class="votes">
             {others.length === 0 && <p class="muted">Nobody else is in this list yet. Invite friends to compare ratings.</p>}
-            {others.map((m) => {
-              const v = item.ratings[m.pub];
-              const take = item.takes[m.pub]?.text;
-              return (
-                <div class={cx("vote", v === undefined && "is-none")} key={m.pub}>
-                  <Avatar name={m.name} color={m.color} size={30} />
-                  <div class="vote-text">
-                    <b style={{ "--mc": colorOf(m.color) }}>{m.name}</b>
-                    {take ? <span class="vote-take">“{take}”</span> : <span class="muted">{v === undefined ? "Hasn't rated" : ratingLabel(v)}</span>}
-                  </div>
-                  {v !== undefined ? <RatingChip value={v} size="md" /> : <span class="rchip rchip--none">–</span>}
+            {hideRatings ? (
+              <div class="blind-box">
+                <EyeOff size={18} />
+                <div class="blind-box-text">
+                  <b>{ratedOthers.length === 1 ? "1 friend has rated this" : `${ratedOthers.length} friends have rated this`}</b>
+                  <small>Rate it above to reveal their scores and hot takes.</small>
                 </div>
-              );
-            })}
+                <button
+                  type="button"
+                  class="btn btn--ghost btn--sm"
+                  onClick={() => {
+                    sfx.tap();
+                    setRevealed(true);
+                  }}
+                >
+                  Reveal anyway
+                </button>
+              </div>
+            ) : (
+              others.map((m) => {
+                const v = item.ratings[m.pub];
+                const take = item.takes[m.pub]?.text;
+                return (
+                  <div class={cx("vote", v === undefined && "is-none")} key={m.pub}>
+                    <Avatar name={m.name} color={m.color} size={30} />
+                    <div class="vote-text">
+                      <b style={{ "--mc": colorOf(m.color) }}>{m.name}</b>
+                      {take ? <span class="vote-take">“{take}”</span> : <span class="muted">{v === undefined ? "Hasn't rated" : ratingLabel(v)}</span>}
+                    </div>
+                    {v !== undefined ? <RatingChip value={v} size="md" /> : <span class="rchip rchip--none">–</span>}
+                  </div>
+                );
+              })
+            )}
           </div>
         </section>
 
@@ -746,12 +834,14 @@ function BucketEditForm({
   );
 }
 
-type EditPatch = { title: string; url?: string; kind: Kind; fmt?: Fmt; year?: number };
+type EditPatch = { title: string; url?: string; sub?: string; poster?: string; kind: Kind; fmt?: Fmt; year?: number };
 
-function EditForm({ initial, onDone }: { initial: { title: string; url?: string; kind: Kind; fmt?: Fmt; year?: number }; onDone: (p: EditPatch | null) => void }) {
+function EditForm({ initial, onDone }: { initial: { title: string; url?: string; sub?: string; poster?: string; kind: Kind; fmt?: Fmt; year?: number }; onDone: (p: EditPatch | null) => void }) {
   const [title, setTitle] = useState(initial.title);
   const [year, setYear] = useState(initial.year ? String(initial.year) : "");
+  const [sub, setSub] = useState(initial.sub ?? "");
   const [url, setUrl] = useState(initial.url ?? "");
+  const [poster, setPoster] = useState(initial.poster ?? "");
   const [cat, setCat] = useState<Cat>(catOf(initial));
   const [err, setErr] = useState("");
   const submit = (e: Event) => {
@@ -767,8 +857,11 @@ function EditForm({ initial, onDone }: { initial: { title: string; url?: string;
     const u = url.trim();
     const fixed = u ? safeUrl(/^https?:\/\//i.test(u) ? u : "https://" + u) : undefined;
     if (u && !fixed) return setErr("That link doesn't look right.");
+    const p = poster.trim();
+    const fixedPoster = p ? safeUrl(p, true) : undefined;
+    if (p && !fixedPoster) return setErr("Poster image link must start with https://");
     const { kind, fmt } = splitCat(cat);
-    onDone({ title: title.trim(), url: fixed, kind, fmt, year: parsedYear });
+    onDone({ title: title.trim(), url: fixed, sub: sub.trim() || undefined, poster: fixedPoster, kind, fmt, year: parsedYear });
   };
   return (
     <form class="edit-form" onSubmit={submit}>
@@ -792,9 +885,19 @@ function EditForm({ initial, onDone }: { initial: { title: string; url?: string;
         </label>
       </div>
       <label class="field">
-        <span>{isReading(cat) ? "Link (where to read)" : "Link (where to watch)"}</span>
-        <input value={url} placeholder="https://…" onInput={(e) => setUrl((e.target as HTMLInputElement).value)} />
+        <span>Note or subtitle (optional)</span>
+        <input value={sub} maxLength={160} placeholder="e.g. Director's cut, or season note" onInput={(e) => setSub((e.target as HTMLInputElement).value)} />
       </label>
+      <div class="edit-row-2">
+        <label class="field">
+          <span>{isReading(cat) ? "Link (where to read)" : "Link (where to watch)"}</span>
+          <input value={url} placeholder="https://…" onInput={(e) => { setUrl((e.target as HTMLInputElement).value); setErr(""); }} />
+        </label>
+        <label class="field">
+          <span>Poster image (optional)</span>
+          <input value={poster} placeholder="https://…/poster.jpg" onInput={(e) => { setPoster((e.target as HTMLInputElement).value); setErr(""); }} />
+        </label>
+      </div>
       <div class="chips" role="radiogroup" aria-label="Type" onKeyDown={navigateChoices}>
         {CATS.map((k) => (
           <button type="button" role="radio" aria-checked={cat === k} tabIndex={cat === k ? 0 : -1} key={k} class={cx("chip", cat === k && "is-on")} onClick={() => setCat(k)}>

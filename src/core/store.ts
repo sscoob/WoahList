@@ -48,6 +48,8 @@ export interface Settings {
   calm?: boolean;
   /** The mascot pops up on big moments (default on). */
   peek?: boolean;
+  /** Hide friends' ratings until I rate a title. */
+  blind?: boolean;
 }
 
 /** What a streamer tells the list about their stream (inside presence). */
@@ -170,6 +172,7 @@ export interface AppState {
   synced: Record<string, boolean>;
   active: string | null;
   channel: Channel;
+  peopleTab: "members" | "stats" | "tiers";
   presence: Record<string, Record<string, Presence>>;
   relays: { connected: number; total: number };
   online: boolean;
@@ -203,6 +206,7 @@ const initial: AppState = {
   synced: {},
   active: null,
   channel: "next",
+  peopleTab: "members",
   presence: {},
   relays: { connected: 0, total: 0 },
   online: typeof navigator === "undefined" ? true : navigator.onLine,

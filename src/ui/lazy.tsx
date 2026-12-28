@@ -38,3 +38,4 @@ function later<P extends object>(pick: (m: Extras) => (props: P) => ComponentChi
 export const StreamStage = later((m) => m.StreamStage);
 export const MiniPlayer = later((m) => m.MiniPlayer, true);
 export const StatsPanel = later((m) => m.StatsPanel);
+export const TierList = later((m) => m.TierList);

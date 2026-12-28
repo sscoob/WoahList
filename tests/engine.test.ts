@@ -603,3 +603,50 @@ it("uploads only the parts that changed", async () => {
   await flush();
   expect(relay.publish).toHaveBeenCalledTimes(1);
 });
+
+it("copies titles and bucket goals to another list with tags, skipping duplicates", async () => {
+  const from = (await engine.createRoom("Main", "🍿", 0))!;
+  const to = (await engine.createRoom("Solo", "🌙", 1))!;
+  engine.addResults(from, [{ id: "m100", src: "imdb:tt1375666", title: "Inception", kind: "movie", year: 2010, poster: "https://images.metahub.space/poster/small/tt1375666/img", source: "IMDb", score: 10 }], "done");
+  engine.setTags(from, "m100", ["hype", "rewatch"]);
+  const goalId = engine.addBucketItem(from, { title: "Climb Fuji", bcat: "adventure", sub: "Japan" }, "next")!;
+
+  // Finished title copies into Not Watched (backlog) by default and keeps tags + src ID
+  const r1 = engine.copyItemToRoom(from, to, "m100");
+  expect(r1).toEqual({ ok: true, id: "m100", status: "backlog" });
+  const copiedMovie = engine.getRoom(to)!.byId.get("m100")!;
+  expect(copiedMovie.title).toBe("Inception");
+  expect(copiedMovie.tags).toEqual(["hype", "rewatch"]);
+  expect(copiedMovie.status.st).toBe("backlog");
+
+  // Duplicate is skipped
+  expect(engine.copyItemToRoom(from, to, "m100")).toEqual({ ok: false, reason: "exists" });
+
+  // Bucket goal copies into Up Next (next) and generates a fresh bucket id
+  const r2 = engine.copyItemToRoom(from, to, goalId);
+  expect(r2.ok).toBe(true);
+  if (r2.ok) {
+    expect(r2.status).toBe("next");
+    const copiedGoal = engine.getRoom(to)!.byId.get(r2.id)!;
+    expect(copiedGoal.bucket).toBe(true);
+    expect(copiedGoal.bcat).toBe("adventure");
+    expect(copiedGoal.sub).toBe("Japan");
+  }
+  expect(engine.copyItemToRoom(from, to, goalId)).toEqual({ ok: false, reason: "exists" });
+  expect(engine.copyItemToRoom(from, from, "m100")).toEqual({ ok: false, reason: "missing" });
+});
+
+it("lets editItem update and clear a title's poster and subtitle", async () => {
+  const tag = (await engine.createRoom("Crew", "", 0))!;
+  const id = engine.addCustom(tag, "My Film", "movie", undefined, "next");
+  const item = engine.getRoom(tag)!.byId.get(id)!;
+  engine.editItem(tag, item, { poster: "https://example.com/poster.jpg", sub: "Director's cut" });
+  const updated = engine.getRoom(tag)!.byId.get(id)!;
+  expect(updated.poster).toBe("https://example.com/poster.jpg");
+  expect(updated.sub).toBe("Director's cut");
+
+  engine.editItem(tag, updated, { poster: undefined, sub: undefined });
+  const cleared = engine.getRoom(tag)!.byId.get(id)!;
+  expect(cleared.poster).toBeUndefined();
+  expect(cleared.sub).toBeUndefined();
+});
