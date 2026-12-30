@@ -1,6 +1,14 @@
 // Newest first. The first note of the current version shows in the "Updated" toast.
 export const CHANGELOG: { version: string; date: string; notes: string[] }[] = [
   {
+    version: "1.7.1",
+    date: "2026-12-30",
+    notes: [
+      "Fixed Watchlist movie hours missing older Wikipedia movies, v0.1–v0.3 anime movies, Kitsu films, custom movies, and 2025/2026 IMDb titles missing Cinemeta runtimes (now backed by Wikidata + Kitsu + strict title/year lookup).",
+      "Watchlist hours now show a + hint on partial counts, list any movies still missing runtimes as clickable chips, include a Recheck button, and note how many shows/series aren't counted in movie hours.",
+    ],
+  },
+  {
     version: "1.7.0",
     date: "2026-12-30",
     notes: [

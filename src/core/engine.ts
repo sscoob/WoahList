@@ -12,7 +12,7 @@ import { app, toast, isOnline, isBoardChannel, TOGETHER, type Channel, type Me, 
 import { sameWork } from "./match";
 import type { Result } from "./search";
 import { missingFrom, type ImportPlan, type PersonalEntry } from "./import";
-import { fetchRuntimeByKey, runtimeKey } from "./runtime";
+import { clearRuntimeFailures, fetchRuntimeForItem } from "./runtime";
 import { deleteSnapshots, maybeSaveSnapshot, recoverStorageFromVault, requestPersistence, vaultDelete, vaultPut, type RoomSnapshot } from "./vault";
 import { activeParty, countdownText, isPartyActive, type PartyPing } from "./party";
 import { sfx } from "./sfx";
@@ -1067,6 +1067,7 @@ export async function boot() {
   });
   window.addEventListener("online", () => {
     app.set({ online: true });
+    clearRuntimeFailures();
     for (const rt of rooms.values()) if (rt.data.dirty) scheduleFlush(rt, 500);
   });
   window.addEventListener("offline", () => app.set({ online: false }));
@@ -1524,7 +1525,7 @@ export function addResults(tag: string, results: Result[], st: Status): number {
   const entries: [string, unknown][] = [];
   const accepted = freshResults(getRoom(tag)!, results);
   const q = appendPosition(tag, st, now);
-  const needRuntime: { id: string; key: string }[] = [];
+  const needRuntime: { id: string; base: ItemBase }[] = [];
   accepted.forEach((r, i) => {
     const base: ItemBase = { title: r.title, kind: r.kind, by: me!.pub, at: now + i };
     if (r.kind === "book" && r.fmt) base.fmt = r.fmt;
@@ -1536,16 +1537,13 @@ export function addResults(tag: string, results: Result[], st: Status): number {
     base.src = r.src;
     entries.push(["i:" + r.id, base], ["s:" + r.id, { st, at: now + i, q: q + i }]);
     if (rt.data.mine["d:" + r.id] || Object.values(rt.data.parts).some((p) => p.regs["d:" + r.id])) entries.push(["d:" + r.id, false]);
-    if (!base.mins && isMovieItem(base)) {
-      const key = runtimeKey(base);
-      if (key) needRuntime.push({ id: r.id, key });
-    }
+    if (!base.mins && isMovieItem(base)) needRuntime.push({ id: r.id, base });
   });
   if (entries.length) write(tag, entries);
-  // Silently save exact IMDb/AniList runtime onto newly added movies in real browser sessions.
+  // Silently save exact IMDb/Wikidata/AniList/Kitsu runtime onto newly added movies in real browser sessions.
   if (needRuntime.length && typeof document !== "undefined" && typeof (document as unknown as { createElement?: unknown }).createElement === "function") {
-    for (const { id, key } of needRuntime) {
-      void fetchRuntimeByKey(key).then((mins) => {
+    for (const { id, base } of needRuntime) {
+      void fetchRuntimeForItem(base).then((mins) => {
         if (!mins || !rooms.has(tag)) return;
         const cur = getRoom(tag)?.byId.get(id);
         if (cur && cur.mins === undefined && isMovieItem(cur)) editItem(tag, cur, { mins });

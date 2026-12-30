@@ -5,7 +5,7 @@ import { copyItemToRoom, editItem, go, moveInNext, moveToTop, rate, removeItem, 
 import { BUCKET_CATS, BUCKET_CAT_LABEL, CATS, CAT_LABEL, MAX_TAGS, STATUSES, SHELF_LABEL, SHELF_STATUS_INFO, isMovieItem, shelfOf, bumpProgress, catOf, colorOf, isReading, normalizeTags, ratingLabel, splitCat, type BucketCat, type Cat, type Fmt, type Kind, type ProgressVal, type Status } from "../core/model";
 import { neighborIds } from "../core/board";
 import { safeUrl, shelfItems } from "../core/crdt";
-import { fetchRuntimeByKey, formatHours, movieMinutes, runtimeKey } from "../core/runtime";
+import { fetchRuntimeForItem, formatHours, movieMinutes } from "../core/runtime";
 import { prettyHost, siteSearchUrl } from "../core/search";
 import { sfx } from "../core/sfx";
 import { Avatar, BucketIcon, copyText, favicon, Poster, RatingChip, KindIcon, cx, navigateChoices, timeAgo, tip, useActiveRect } from "./common";
@@ -97,16 +97,14 @@ export function ItemSheet({ id, ids }: { id: string; ids?: string[] }) {
 
   useEffect(() => {
     if (!item || !isMovieItem(item) || item.mins !== undefined) return;
-    const key = runtimeKey(item);
-    if (!key) return;
     let alive = true;
-    void fetchRuntimeByKey(key).then((m) => {
+    void fetchRuntimeForItem(item).then((m) => {
       if (alive && m) setRtRev((n) => n + 1);
     });
     return () => {
       alive = false;
     };
-  }, [item?.id, item?.mins, item?.src, item?.url]);
+  }, [item?.id, item?.mins, item?.src, item?.url, item?.title, item?.year]);
 
   // ArrowLeft / ArrowRight steps to prev/next title when not editing, typing, or using a slider/radiogroup.
   useEffect(() => {

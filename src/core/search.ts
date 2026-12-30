@@ -521,6 +521,8 @@ interface KitsuItem {
     subtype?: string;
     startDate?: string | null;
     episodeCount?: number | null;
+    episodeLength?: number | null;
+    totalLength?: number | null;
     chapterCount?: number | null;
     status?: string | null;
     popularityRank?: number | null;
@@ -558,6 +560,7 @@ export function parseKitsu(anime: unknown, manga: unknown, q: string): Result[] 
   list(anime).forEach((x, i) => {
     const a = x.attributes!;
     const title = name(a);
+    const mins = a.subtype === "movie" ? parseRuntimeMinutes(a.episodeLength ?? (a.episodeCount === 1 ? a.totalLength : undefined)) : undefined;
     out.push(
       make(
         {
@@ -565,6 +568,7 @@ export function parseKitsu(anime: unknown, manga: unknown, q: string): Result[] 
           title,
           kind: "anime",
           year: yearOf(a.startDate),
+          ...(mins ? { mins } : {}),
           poster: clean(a.posterImage?.small ?? a.posterImage?.medium),
           url: `https://kitsu.app/anime/${x.id}`,
           sub: join([a.subtype === "movie" ? "Movie" : a.subtype === "TV" ? "Series" : a.subtype, a.episodeCount ? `${a.episodeCount} eps` : null]),
@@ -612,7 +616,7 @@ async function kitsu(q: string, signal: AbortSignal, onPartial: () => void): Pro
   const f = "canonicalTitle,titles,subtype,startDate,status,popularityRank,posterImage";
   const base = "https://kitsu.io/api/edge";
   const [anime, manga] = await Promise.allSettled([
-    getJson(`${base}/anime?filter%5Btext%5D=${s}&page%5Blimit%5D=6&fields%5Banime%5D=${f},episodeCount`, signal),
+    getJson(`${base}/anime?filter%5Btext%5D=${s}&page%5Blimit%5D=6&fields%5Banime%5D=${f},episodeCount,episodeLength,totalLength`, signal),
     getJson(`${base}/manga?filter%5Btext%5D=${s}&page%5Blimit%5D=10&fields%5Bmanga%5D=${f},chapterCount`, signal),
   ]);
   if (anime.status === "rejected" && manga.status === "rejected") throw anime.reason;

@@ -18,8 +18,8 @@ type Source = Pick<ItemBase, "poster" | "src" | "url" | "bucket">;
 export function imdbOf(item: Source): string | undefined {
   return (
     item.src?.match(/^imdb:(tt\d{5,10})$/)?.[1] ??
-    item.poster?.match(/^https:\/\/images\.metahub\.space\/poster\/[a-z]+\/(tt\d{5,10})\/img$/)?.[1] ??
-    item.url?.match(/^https:\/\/(?:www\.|m\.)?imdb\.com\/title\/(tt\d{5,10})(?:[/?#]|$)/)?.[1]
+    item.poster?.match(/^https:\/\/(?:images|live)\.metahub\.space\/poster\/[a-z]+\/(tt\d{5,10})\/img(?:[?#]|$)/)?.[1] ??
+    item.url?.match(/^https?:\/\/(?:www\.|m\.)?imdb\.com\/title\/(tt\d{5,10})(?:[/?#]|$)/)?.[1]
   );
 }
 

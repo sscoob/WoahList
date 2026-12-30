@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { ArrowUp, ArrowUpDown, BookOpen, Check, CheckSquare, ChevronDown, CircleCheck, CircleDashed, CirclePlay, Clock, Compass, Dices, ExternalLink, LayoutGrid, List, ListOrdered, LoaderCircle, MapPin, Plus, Sparkles, Trash, X } from "lucide-preact";
+import { ArrowUp, ArrowUpDown, BookOpen, Check, CheckSquare, ChevronDown, CircleCheck, CircleDashed, CirclePlay, Clock, Compass, Dices, ExternalLink, LayoutGrid, List, ListOrdered, LoaderCircle, MapPin, Plus, RotateCw, Sparkles, Trash, X } from "lucide-preact";
 import { app, channelFor, openModal, toast, useApp, type Channel } from "../core/store";
 import { batchRemoveItems, batchRestoreItems, batchSetStatus, getRoom, go, moveInNext, reorderNext, setProgress, setStatus, toggleVote, updateSettings } from "../core/engine";
 import { BUCKET_CATS, BUCKET_CAT_LABEL, CATS, CAT_LABEL, SHELF_LABEL, SHELF_STATUS_INFO, STATUSES, isMovieItem, shelfOf, type BucketCat, type Shelf, bumpProgress, catOf, colorOf, type Cat, type Status } from "../core/model";
 import { boardMatches, pickIndex } from "../core/board";
-import { computeWatchlistRuntime, formatDecimalHours, formatHours, hydrateMovieRuntimes, type RuntimeBucket } from "../core/runtime";
+import { clearRuntimeFailures, computeWatchlistRuntime, formatDecimalHours, formatHours, hydrateMovieRuntimes, type RuntimeBucket } from "../core/runtime";
 import { shelfItems, type Item, type RoomView } from "../core/crdt";
 import { sfx } from "../core/sfx";
 import { cheer } from "../core/mascot";
@@ -620,6 +620,7 @@ function WatchTimeBar({ tag, view, status }: { tag: string; view: RoomView; stat
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [rev, setRev] = useState(0);
+  const [retryKey, setRetryKey] = useState(0);
 
   const watchMovies = useMemo(
     () => [
@@ -635,13 +636,17 @@ function WatchTimeBar({ tag, view, status }: { tag: string; view: RoomView; stat
       setLoading(busy);
       setRev((n) => n + 1);
     });
-  }, [watchMovies]);
+  }, [watchMovies, retryKey]);
 
   const rt = useMemo(() => computeWatchlistRuntime(view), [view.watchByStatus, rev]);
   if (rt.all.total === 0) return null;
 
   const cur = rt.byStatus[status];
   const curLabel = SHELF_STATUS_INFO.watch[status].label;
+  const pillVal = (b: RuntimeBucket) =>
+    b.counted > 0 ? `${formatHours(b.mins)}${b.missing > 0 ? "+" : ""}` : loading && b.total > 0 ? "…" : "0m";
+  const pillTip = (b: RuntimeBucket, desc: string) =>
+    `${b.mins ? `${formatDecimalHours(b.mins)} (${b.mins.toLocaleString()} min)` : "0m"} · ${runtimeCountText(b)} ${desc}${b.missing > 0 ? " — tap bar for details" : ""}`;
   const cells: { key: string; label: string; bucket: RuntimeBucket; st?: Status; tone?: "accent" | "total" }[] = [
     { key: "next", label: "Next Up", bucket: rt.byStatus.next, st: "next" },
     { key: "watching", label: "Watching", bucket: rt.byStatus.watching, st: "watching" },
@@ -673,14 +678,14 @@ function WatchTimeBar({ tag, view, status }: { tag: string; view: RoomView; stat
           </span>
         </span>
         <span class="watch-time-pills">
-          <span class="watch-time-pill" title={`${formatDecimalHours(rt.notFinished.mins)} across Next Up, Watching & Not Watched`}>
-            Not finished <b>{formatHours(rt.notFinished.mins)}</b>
+          <span class="watch-time-pill" title={pillTip(rt.notFinished, "not finished")}>
+            Not finished <b>{pillVal(rt.notFinished)}</b>
           </span>
-          <span class="watch-time-pill" title={`${formatDecimalHours(rt.byStatus.done.mins)} finished`}>
-            Finished <b>{formatHours(rt.byStatus.done.mins)}</b>
+          <span class="watch-time-pill" title={pillTip(rt.byStatus.done, "finished")}>
+            Finished <b>{pillVal(rt.byStatus.done)}</b>
           </span>
-          <span class="watch-time-pill watch-time-pill--total" title={`${formatDecimalHours(rt.all.mins)} total`}>
-            Total <b>{formatHours(rt.all.mins)}</b>
+          <span class="watch-time-pill watch-time-pill--total" title={pillTip(rt.all, "total")}>
+            Total <b>{pillVal(rt.all)}</b>
           </span>
           <ChevronDown size={14} class="watch-time-chev" />
         </span>
@@ -718,10 +723,50 @@ function WatchTimeBar({ tag, view, status }: { tag: string; view: RoomView; stat
               </div>
             );
           })}
-          {rt.all.missing > 0 && !loading && (
-            <p class="watch-time-note">
-              Only verified runtimes are counted. {rt.all.missing} {rt.all.missing === 1 ? "movie doesn't" : "movies don't"} have a runtime yet — open a movie and tap Edit to enter minutes.
-            </p>
+          {(rt.all.missing > 0 || rt.nonMovies > 0) && (
+            <div class="watch-time-foot">
+              {rt.all.missing > 0 && !loading && (
+                <>
+                  <div class="watch-time-note-row">
+                    <p class="watch-time-note">
+                      Only verified runtimes are counted. {rt.all.missing} {rt.all.missing === 1 ? "movie doesn't" : "movies don't"} have a runtime yet — tap one to enter minutes.
+                    </p>
+                    <button
+                      type="button"
+                      class="link-btn watch-time-recheck"
+                      onClick={() => {
+                        sfx.tap();
+                        clearRuntimeFailures(rt.missingItems);
+                        setRetryKey((k) => k + 1);
+                      }}
+                    >
+                      <RotateCw size={12} /> Recheck
+                    </button>
+                  </div>
+                  <div class="watch-time-missing">
+                    {rt.missingItems.slice(0, 6).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        class="chip"
+                        onClick={() => {
+                          sfx.open();
+                          openModal({ type: "item", id: m.id, ids: rt.missingItems.map((x) => x.id) });
+                        }}
+                      >
+                        {m.title}
+                      </button>
+                    ))}
+                    {rt.missingItems.length > 6 && <span class="muted small">+{rt.missingItems.length - 6} more</span>}
+                  </div>
+                </>
+              )}
+              {rt.nonMovies > 0 && (
+                <p class="watch-time-note watch-time-note--quiet">
+                  Movies only · {rt.nonMovies} {rt.nonMovies === 1 ? "show or series" : "shows & series"} on this Watchlist not included.
+                </p>
+              )}
+            </div>
           )}
         </div>
       )}

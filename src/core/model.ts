@@ -225,9 +225,14 @@ export const splitCat = (c: Cat): { kind: Kind; fmt?: Fmt } => (isFmt(c) ? { kin
 export const isReading = (c: Cat) => c === "book" || isFmt(c);
 export const shelfOf = (item: Pick<ItemBase, "kind" | "fmt" | "bucket">): Shelf =>
   item.bucket ? "bucket" : isReading(catOf(item)) ? "read" : "watch";
-/** True for feature films on the Watchlist (movies + anime movies, excluding TV/series). */
-export const isMovieItem = (item: Pick<ItemBase, "kind" | "bucket" | "sub">): boolean =>
-  !item.bucket && (item.kind === "movie" || (item.kind === "anime" && /^Movie\b/i.test(item.sub ?? "")));
+/** True for feature films on the Watchlist (movies + anime movies, including legacy v0.1-v0.3 subtitles, excluding TV/series). */
+export const isMovieItem = (item: Pick<ItemBase, "kind" | "bucket" | "sub">): boolean => {
+  if (item.bucket) return false;
+  if (item.kind === "movie") return true;
+  if (item.kind !== "anime") return false;
+  const sub = item.sub ?? "";
+  return /^(?:anime\s+)?movie\b/i.test(sub) || (/\b(?:anime|animated)\s+(?:feature\s+)?film\b/i.test(sub) && !/\b(?:series|television|tv)\b/i.test(sub));
+};
 
 /** Member and watchlist colors. Index is what's stored. */
 export const COLORS = ["#ffc53d", "#ff6b6b", "#ff8fd0", "#b18cff", "#5b8cff", "#3dd6f5", "#3ddc97", "#a3e635", "#f2f2f2"];
