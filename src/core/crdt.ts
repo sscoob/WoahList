@@ -14,6 +14,9 @@ import {
   type StatusVal,
   type Winner,
   COLORS,
+  LIST_BANNERS,
+  LIST_FX,
+  LIST_SHAPES,
   RATING_MAX,
   RATING_MIN,
   STATUSES,
@@ -21,6 +24,9 @@ import {
   isBucketCat,
   isFmt,
   normalizeTags,
+  type ListBanner,
+  type ListFx,
+  type ListShape,
 } from "./model";
 
 const KINDS: Kind[] = ["movie", "show", "anime", "video", "book", "game", "other"];
@@ -59,7 +65,14 @@ function cleanMeta(v: unknown): Meta | undefined {
   const o = obj(v);
   const name = str(o?.name, 40, 1);
   if (!o || !name) return undefined;
-  return { name, icon: str(o.icon, 16) ?? "", color: int(o.color, 0, COLORS.length - 1) ?? 0 };
+  const meta: Meta = { name, icon: str(o.icon, 16) ?? "", color: int(o.color, 0, COLORS.length - 1) ?? 0 };
+  const desc = str(o.desc, 80, 1);
+  if (desc) meta.desc = desc;
+  if (typeof o.bg === "string" && /^#[0-9a-f]{6}$/i.test(o.bg.trim())) meta.bg = o.bg.trim().toLowerCase();
+  if (typeof o.fx === "string" && LIST_FX.includes(o.fx as ListFx) && o.fx !== "none") meta.fx = o.fx as ListFx;
+  if (typeof o.shape === "string" && LIST_SHAPES.includes(o.shape as ListShape) && o.shape !== "squircle") meta.shape = o.shape as ListShape;
+  if (typeof o.banner === "string" && LIST_BANNERS.includes(o.banner as ListBanner) && o.banner !== "none") meta.banner = o.banner as ListBanner;
+  return meta;
 }
 
 export type ItemFields = Omit<ItemBase, "by" | "at" | "src">;

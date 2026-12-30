@@ -8,13 +8,14 @@ import { openModal, toast, useApp } from "../core/store";
 import { drawTierCard } from "./tierCard";
 import { Avatar, BucketIcon, Empty, Poster, RatingChip, cx, tip } from "./common";
 
-export function TierList({ view }: { view: RoomView }) {
+export function TierList({ view, fixedShelf }: { view: RoomView; fixedShelf?: "watch" | "read" }) {
   const myPub = useApp((s) => s.me?.pub);
   const [member, setMember] = useState<string>("crew");
-  const [shelf, setShelf] = useState<Shelf | "all">("all");
+  const [shelf, setShelf] = useState<Shelf | "all">(fixedShelf ?? "all");
   const [saving, setSaving] = useState(false);
+  const activeShelf: Shelf | "all" = fixedShelf ?? shelf;
 
-  const data = useMemo(() => buildTierList(view, { shelf, member }), [view, shelf, member]);
+  const data = useMemo(() => buildTierList(view, { shelf: activeShelf, member }), [view, activeShelf, member]);
 
   // Reset filters cleanly if a selected member or shelf no longer has rated items.
   useEffect(() => {
@@ -22,14 +23,21 @@ export function TierList({ view }: { view: RoomView }) {
   }, [member, data.raters]);
 
   useEffect(() => {
-    if (shelf !== "all" && !data.shelves.includes(shelf)) setShelf("all");
-  }, [shelf, data.shelves]);
+    if (!fixedShelf && shelf !== "all" && !data.shelves.includes(shelf)) setShelf("all");
+  }, [fixedShelf, shelf, data.shelves]);
 
-  if (data.raters.length === 0) {
+  if (data.total === 0) {
+    const label = fixedShelf ? SHELF_LABEL[fixedShelf] : null;
+    const hint =
+      fixedShelf === "watch"
+        ? "Rate a few movies, shows or anime and your Watchlist tier list builds itself here."
+        : fixedShelf === "read"
+          ? "Rate a few manga, manhwa, novels or books and your Readlist tier list builds itself here."
+          : "Rate a few titles and your crew's tier list builds itself here.";
     return (
       <Empty
-        title="No ratings yet"
-        text="Rate a few titles and your crew's tier list builds itself here."
+        title={label ? `No ${label} ratings yet` : "No ratings yet"}
+        text={hint}
         face="sleepy"
       />
     );
@@ -37,7 +45,7 @@ export function TierList({ view }: { view: RoomView }) {
 
   const chosenMember = member === "crew" ? null : data.raters.find((r) => r.member.pub === member)?.member ?? null;
   const whoLabel = chosenMember ? (chosenMember.pub === myPub ? "Your" : `${chosenMember.name}'s`) : "Crew";
-  const shelfLabel = shelf === "all" ? "" : ` · ${SHELF_LABEL[shelf]}`;
+  const shelfLabel = activeShelf === "all" ? "" : ` · ${SHELF_LABEL[activeShelf]}`;
   const listName = view.meta?.name || "WoahList";
 
   const exportImage = async (share: boolean) => {
@@ -106,7 +114,7 @@ export function TierList({ view }: { view: RoomView }) {
               </button>
             ))}
           </div>
-          {data.shelves.length > 1 && (
+          {!fixedShelf && data.shelves.length > 1 && (
             <div class="chips" role="group" aria-label="Filter by list">
               <button
                 type="button"

@@ -82,7 +82,7 @@ try {
   await page.getByRole("menuitem").count();
   await page.locator(".menu-item", { hasText: "Edit list" }).click();
   await page.locator(".emoji", { hasText: "🛸" }).click();
-  await page.locator(".modal .field input").fill("Smoke Renamed");
+  await page.getByLabel("List name").fill("Smoke Renamed");
   await page.getByRole("button", { name: "Save" }).click();
   await until(async () => (await page.locator(".side-name").textContent()) === "Smoke Renamed", 5000, "renamed");
 

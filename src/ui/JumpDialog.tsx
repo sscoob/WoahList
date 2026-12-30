@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ArrowRight, BarChart3, Clapperboard, Keyboard, KeyRound, Layers, Mic, MicOff, Moon, Phone, PhoneOff, Plus, ScreenShare, Search, ShieldCheck, Sparkles, Sun, UserPlus, X } from "lucide-preact";
-import { app, channelFor, closeModal, openModal, TOGETHER, useApp, type Channel } from "../core/store";
+import { app, channelFor, closeModal, openModal, tierChannelFor, TOGETHER, useApp, type Channel } from "../core/store";
 import { go, updateSettings } from "../core/engine";
 import { canTalk, joinVoice, leaveVoice, toggleMute } from "../core/voice";
 import { quickSearchItems } from "../core/board";
@@ -96,6 +96,15 @@ export function JumpDialog() {
             keys: `${SHELF_LABEL[shelf]} ${lbl} ${shelf}`.toLowerCase(),
           });
         }
+        if (shelf === "watch" || shelf === "read") {
+          const ch = tierChannelFor(shelf);
+          channels.push({
+            ch,
+            title: `${SHELF_LABEL[shelf]} · Tier List`,
+            sub: `Ranked from WOAH to F across your ${SHELF_LABEL[shelf]}`,
+            keys: `${SHELF_LABEL[shelf]} tier list rank woah s tier ${shelf}`.toLowerCase(),
+          });
+        }
       }
       for (const ch of TOGETHER) {
         const lbl = channelLabel(ch);
@@ -176,14 +185,24 @@ export function JumpDialog() {
         : []),
       {
         key: "act:tiers",
-        title: "Open Tier list",
-        sub: "See everyone's ratings ranked from WOAH to F",
-        keys: "tier list rank s tier woah ratings image export",
+        title: "Watchlist Tier List",
+        sub: "See Watchlist ratings ranked from WOAH to F",
+        keys: "tier list rank s tier woah ratings watchlist movies shows anime image export",
         icon: Layers,
         run: () => {
           sfx.tap();
-          app.set({ peopleTab: "tiers" });
-          go(tag, "people");
+          go(tag, "tiers");
+        },
+      },
+      {
+        key: "act:read-tiers",
+        title: "Readlist Tier List",
+        sub: "See Readlist ratings ranked from WOAH to F",
+        keys: "tier list rank s tier woah ratings readlist manga manhwa books novels image export",
+        icon: Layers,
+        run: () => {
+          sfx.tap();
+          go(tag, "read-tiers");
         },
       },
       {

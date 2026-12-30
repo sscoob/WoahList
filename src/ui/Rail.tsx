@@ -2,7 +2,7 @@ import { useState } from "preact/hooks";
 import { Plus } from "lucide-preact";
 import { app, isOnline, openModal, useApp } from "../core/store";
 import { go, moveRoom, unreadCount } from "../core/engine";
-import { colorOf } from "../core/model";
+import { metaColorOf } from "../core/model";
 import { sfx } from "../core/sfx";
 import { boop } from "../core/mascot";
 import { Logo } from "./Logo";
@@ -128,7 +128,9 @@ function RailItem(props: {
     return Object.entries(s.presence[tag] ?? {}).some(([pub, p]) => pub !== me && !!p.live && isOnline(p, now));
   });
   const name = view?.meta?.name ?? "Loading…";
-  const color = colorOf(view?.meta?.color);
+  const color = metaColorOf(view?.meta);
+  const shape = view?.meta?.shape ?? "squircle";
+  const fx = view?.meta?.fx ?? "none";
   return (
     <div
       class={cx("rail-item", active && "is-active", unread > 0 && "is-unread", props.dragging && "is-dragging", props.dropBefore && "is-drop", props.dropAfter && "is-drop-after")}
@@ -152,6 +154,8 @@ function RailItem(props: {
       <span class="rail-pill" />
       <button
         class="rail-btn rail-btn--list"
+        data-shape={shape}
+        data-fx={fx}
         style={{ "--lc": color }}
         {...tip(name, "right")}
         onClick={() => {
@@ -159,7 +163,7 @@ function RailItem(props: {
           go(tag, active ? app.get().channel : "next");
         }}
       >
-        {view?.meta?.icon ? <span class="rail-emoji">{view.meta.icon}</span> : <span class="rail-initials">{initials(name)}</span>}
+        {view?.meta?.icon ? <span class="rail-emoji list-ico-glyph">{view.meta.icon}</span> : <span class="rail-initials list-ico-glyph">{initials(name)}</span>}
       </button>
       {live && <span class="rail-live">LIVE</span>}
       {unread > 0 && <span class="rail-badge">{unread > 99 ? "99+" : unread}</span>}

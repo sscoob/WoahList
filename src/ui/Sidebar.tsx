@@ -21,17 +21,18 @@ import {
   Settings,
   ShieldCheck,
   Sparkles,
+  Trophy,
   UserPlus,
   Users,
   Volume2,
   VolumeX,
 } from "lucide-preact";
-import { channelFor, isBoardChannel, shelfOfChannel, statusOfChannel, isOnline, openModal, useApp, type Channel } from "../core/store";
+import { channelFor, isBoardChannel, isTierChannel, shelfOfChannel, statusOfChannel, tierChannelFor, isOnline, openModal, useApp, type Channel } from "../core/store";
 import { go, setWatching, unreadCount, updateSettings } from "../core/engine";
-import { SHELVES, SHELF_LABEL, SHELF_STATUS_INFO, STATUSES } from "../core/model";
+import { SHELVES, SHELF_LABEL, SHELF_STATUS_INFO, STATUSES, metaColorOf } from "../core/model";
 import { shelfItems } from "../core/crdt";
 import { sfx } from "../core/sfx";
-import { Avatar, cx, tip, useActiveRect } from "./common";
+import { Avatar, cx, spiceIcon, tip, useActiveRect } from "./common";
 import { promptInstall } from "./install";
 import { LivePill, useLives } from "./Lives";
 import { stopStream, watch } from "../core/stream";
@@ -42,10 +43,12 @@ export const CHANNEL_ICON: Record<Channel, typeof Activity> = {
   watching: CirclePlay,
   backlog: CircleDashed,
   done: CircleCheck,
+  tiers: Trophy,
   "read-next": ListOrdered,
   "read-watching": BookOpen,
   "read-backlog": CircleDashed,
   "read-done": CircleCheck,
+  "read-tiers": Trophy,
   "bucket-next": ListOrdered,
   "bucket-watching": Compass,
   "bucket-backlog": Sparkles,
@@ -56,11 +59,33 @@ export const CHANNEL_ICON: Record<Channel, typeof Activity> = {
   people: Users,
 };
 
+export const CHANNEL_ANIM: Record<Channel, string> = {
+  next: "queue",
+  watching: "play",
+  backlog: "dashed",
+  done: "check",
+  tiers: "trophy",
+  "read-next": "queue",
+  "read-watching": "book",
+  "read-backlog": "dashed",
+  "read-done": "check",
+  "read-tiers": "trophy",
+  "bucket-next": "queue",
+  "bucket-watching": "compass",
+  "bucket-backlog": "sparkles",
+  "bucket-done": "check",
+  live: "live",
+  sites: "link",
+  activity: "pulse",
+  people: "users",
+};
+
 export function channelLabel(ch: Channel) {
   if (ch === "sites") return "Sites";
   if (ch === "activity") return "Activity";
   if (ch === "people") return "People";
   if (ch === "live") return "Live";
+  if (isTierChannel(ch)) return "Tier List";
   return SHELF_STATUS_INFO[shelfOfChannel(ch)][statusOfChannel(ch)].label;
 }
 
@@ -80,7 +105,7 @@ export function Sidebar() {
   const foldedList = useApp((s) => s.settings.folded);
   const foldedKey = foldedList?.join(",") ?? "";
   const folded = new Set(foldedList ?? []);
-  const current = isBoardChannel(channel) ? shelfOfChannel(channel) : null;
+  const current = isBoardChannel(channel) || isTierChannel(channel) ? shelfOfChannel(channel) : null;
   const bar = useActiveRect(listRef, ".channel-row.is-active", [channel, tag, foldedKey, view ? 1 : 0, lives.length, myLive, callers.length > 0]);
   useEffect(() => {
     if (!current || !foldedList?.includes(current)) return;
@@ -115,8 +140,10 @@ export function Sidebar() {
         key={ch}
         class={cx("channel-row", shelfOfChannel(ch) === "watch" ? "chan" : `${shelfOfChannel(ch)}-chan`, channel === ch && "is-active")}
         data-channel={ch}
+        data-ic={CHANNEL_ANIM[ch]}
         aria-current={channel === ch ? "page" : undefined}
-        onClick={() => {
+        onClick={(e) => {
+          spiceIcon(e.currentTarget);
           if (channel !== ch) sfx.tap();
           go(tag, ch);
         }}
@@ -132,16 +159,23 @@ export function Sidebar() {
 
   return (
     <aside class="sidebar">
-      <div class="side-head">
+      <div class="side-head" data-banner={meta?.banner ?? "none"} style={{ "--lc": metaColorOf(meta) }}>
         <div class="side-head-row">
           <button class={cx("side-title", menu && "is-open")} onClick={() => setMenu(!menu)} aria-expanded={menu}>
+            {meta?.icon && (
+              <span class="side-ico" data-shape={meta.shape ?? "squircle"} data-fx={meta.fx ?? "none"} style={{ "--lc": metaColorOf(meta) }} aria-hidden="true">
+                <span class="list-ico-glyph">{meta.icon}</span>
+              </span>
+            )}
             <span class="side-name">{meta?.name ?? "Joining…"}</span>
             <ChevronDown size={18} class="side-chev" />
           </button>
           <button
             class="icon-btn side-jump"
+            data-ic="search"
             {...tip("Quick jump (Ctrl+P)", "bottom")}
-            onClick={() => {
+            onClick={(e) => {
+              spiceIcon(e.currentTarget);
               sfx.open();
               openModal({ type: "jump" });
             }}
@@ -149,6 +183,7 @@ export function Sidebar() {
             <Search size={16} />
           </button>
         </div>
+        {meta?.desc && <div class="side-desc">{meta.desc}</div>}
         <div class="side-sub">
           {memberCount} {memberCount === 1 ? "person" : "people"} · {titles} {titles === 1 ? "item" : "items"}
         </div>
@@ -160,20 +195,29 @@ export function Sidebar() {
         {SHELVES.map((shelf) => {
           const groups = view && shelfItems(view, shelf);
           const total = groups ? STATUSES.reduce((n, st) => n + groups[st].length, 0) : 0;
+          const ratedCount = groups
+            ? STATUSES.reduce((n, st) => n + groups[st].reduce((m, it) => m + (it.avg !== null ? 1 : 0), 0), 0)
+            : 0;
           const open = !folded.has(shelf);
           return (
             <div key={shelf} role="group" aria-label={SHELF_LABEL[shelf]}>
-              <button class={cx("side-cat side-cat--row", current === shelf && "is-current")}
-                aria-expanded={open} onClick={() => {
+              <button
+                class={cx("side-cat side-cat--row", current === shelf && "is-current")}
+                data-ic="chev"
+                aria-expanded={open}
+                onClick={(e) => {
+                  spiceIcon(e.currentTarget);
                   sfx.tap();
                   const next = open ? [...folded, shelf] : [...folded].filter((s) => s !== shelf);
                   updateSettings({ folded: next });
-                }}>
+                }}
+              >
                 <ChevronDown size={14} />
                 <span>{SHELF_LABEL[shelf]}</span>
                 {total > 0 && <span class="side-cat-prog">{shelf === "bucket" ? `${groups?.done.length}/${total}` : total}</span>}
               </button>
               {open && STATUSES.map((st) => row(channelFor(shelf, st), groups?.[st].length))}
+              {open && (shelf === "watch" || shelf === "read") && row(tierChannelFor(shelf), ratedCount)}
             </div>
           );
         })}
@@ -220,7 +264,14 @@ export function Sidebar() {
           {row("activity", undefined, unreadActivity)}
           {row("people", onlineCount)}
         </div>
-        <button class="side-invite" onClick={() => openModal({ type: "invite" })}>
+        <button
+          class="side-invite"
+          data-ic="invite"
+          onClick={(e) => {
+            spiceIcon(e.currentTarget);
+            openModal({ type: "invite" });
+          }}
+        >
           <UserPlus size={16} />
           Invite friends
         </button>
@@ -318,8 +369,10 @@ export function UserPanel() {
       {(stream || active) && (
         <button
           class={cx("icon-btn", stream && "icon-btn--live")}
+          data-ic="stream"
           {...tip(stream ? "Stop streaming" : "Go Live: share your screen")}
-          onClick={() => {
+          onClick={(e) => {
+            spiceIcon(e.currentTarget);
             if (stream) stopStream();
             else {
               sfx.open();
@@ -332,8 +385,10 @@ export function UserPanel() {
       )}
       <button
         class="icon-btn"
+        data-ic="sound"
         {...tip(sound ? "Mute sounds" : "Turn sounds on")}
-        onClick={() => {
+        onClick={(e) => {
+          spiceIcon(e.currentTarget);
           updateSettings({ sound: !sound });
           if (!sound) setTimeout(() => sfx.pop(), 10);
         }}
@@ -342,8 +397,10 @@ export function UserPanel() {
       </button>
       <button
         class="icon-btn"
+        data-ic="gear"
         {...tip("Settings")}
-        onClick={() => {
+        onClick={(e) => {
+          spiceIcon(e.currentTarget);
           sfx.tap();
           openModal({ type: "settings" });
         }}

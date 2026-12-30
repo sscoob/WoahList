@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { deriveView, putWinner, sanitizeRegs } from "../src/core/crdt";
-import type { Fmt, Kind, Status, Winner } from "../src/core/model";
+import { cleanValue, deriveView, putWinner, sanitizeRegs } from "../src/core/crdt";
+import { metaColorOf, type Fmt, type Kind, type Status, type Winner } from "../src/core/model";
+import { isTierChannel, shelfOfChannel, tierChannelFor } from "../src/core/store";
 import { buildTierList, tierFor } from "../src/core/tiers";
 
 const A = "a".repeat(64);
@@ -160,5 +161,52 @@ describe("buildTierList", () => {
     expect(res.rows[0].tier.key).toBe("a");
     // hi01 (9.0) > old1 (8.0, 2 ratings) > new1 (8.0, 1 rating)
     expect(res.rows[0].items.map((e) => e.item.id)).toEqual(["hi01", "old1", "new1"]);
+  });
+
+  it("maps Watchlist and Readlist tier channels cleanly and validates rich list Meta customization", () => {
+    expect(tierChannelFor("watch")).toBe("tiers");
+    expect(tierChannelFor("read")).toBe("read-tiers");
+    expect(isTierChannel("tiers")).toBe(true);
+    expect(isTierChannel("read-tiers")).toBe(true);
+    expect(isTierChannel("next")).toBe(false);
+    expect(shelfOfChannel("tiers")).toBe("watch");
+    expect(shelfOfChannel("read-tiers")).toBe("read");
+
+    expect(
+      cleanValue("meta", {
+        name: "Our List",
+        icon: "🌊",
+        color: 4,
+        desc: "Late night watches",
+        bg: "#38BDF8",
+        fx: "bounce",
+        shape: "glow",
+        banner: "aurora",
+      }),
+    ).toEqual({
+      name: "Our List",
+      icon: "🌊",
+      color: 4,
+      desc: "Late night watches",
+      bg: "#38bdf8",
+      fx: "bounce",
+      shape: "glow",
+      banner: "aurora",
+    });
+
+    // Strips invalid optional style fields and default values while preserving valid base meta
+    expect(
+      cleanValue("meta", {
+        name: "Safe List",
+        icon: "🍿",
+        color: 0,
+        bg: "javascript:alert(1)",
+        fx: "explode",
+        shape: "triangle",
+        banner: "none",
+      }),
+    ).toEqual({ name: "Safe List", icon: "🍿", color: 0 });
+    expect(metaColorOf({ color: 0, bg: "#38bdf8" })).toBe("#38bdf8");
+    expect(metaColorOf({ color: 0 })).toBe("#ffc53d");
   });
 });

@@ -1,7 +1,7 @@
 import { Component, type ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { ArrowUp, Menu, PanelRight, Plus, ScreenShare, ScreenShareOff, Search, UserPlus, Sparkles, WifiOff, X } from "lucide-preact";
-import { app, channelFor, isBoardChannel, shelfOfChannel, statusOfChannel, TOGETHER, dismissToast, openModal, toast, useApp, type Channel, type Toast } from "../core/store";
+import { ArrowUp, Menu, PanelRight, Plus, ScreenShare, ScreenShareOff, Search, Trophy, UserPlus, Sparkles, WifiOff, X } from "lucide-preact";
+import { app, channelFor, isBoardChannel, isTierChannel, shelfOfChannel, statusOfChannel, tierChannelFor, TOGETHER, dismissToast, openModal, toast, useApp, type Channel, type Toast } from "../core/store";
 import { cancelParty, go, togglePartyReady } from "../core/engine";
 import { toggleMute } from "../core/voice";
 import { activeParty } from "../core/party";
@@ -10,18 +10,18 @@ import { isLink } from "../core/match";
 import { RATING_MAX, SHELVES, SHELF_STATUS_INFO, STATUSES } from "../core/model";
 import { sfx } from "../core/sfx";
 import { Rail } from "./Rail";
-import { Sidebar, CHANNEL_ICON, channelLabel } from "./Sidebar";
+import { Sidebar, CHANNEL_ANIM, CHANNEL_ICON, channelLabel } from "./Sidebar";
 import { Board } from "./Board";
 import { ActivityFeed, People, Sites } from "./Views";
 import { ModalHost } from "./ModalHost";
-import { MiniPlayer, StreamStage } from "./lazy";
+import { MiniPlayer, StreamStage, TierList } from "./lazy";
 import { useLives } from "./Lives";
 import { canStream, stopStream } from "../core/stream";
 import { Onboarding } from "./Onboarding";
 import { Logo, MascotPeek } from "./Logo";
 import { VoiceBar } from "./Voice";
 import { WoahMoment, woahMoment } from "./Woah";
-import { Avatar, Empty, TooltipHost, clearTip, cx, tip, useNow } from "./common";
+import { Avatar, Empty, TooltipHost, clearTip, cx, spiceIcon, tip, useNow } from "./common";
 
 export function App() {
   const boot = useApp((s) => s.boot);
@@ -60,13 +60,22 @@ class Guard extends Component<{ children: ComponentChildren }, { err: string | n
 }
 
 const CHANNEL_HINT: Record<string, string> = {
+  tiers: "Your Watchlist ranked from WOAH (11) to F.",
+  "read-tiers": "Your Readlist ranked from WOAH (11) to F.",
   live: "Share your screen in up to 4K at 60 fps. Free.",
   sites: "Where we watch and read.",
   activity: "Everything that happened in this list.",
   people: "Who's in this list, and who's around right now.",
 };
 
-const CHANNEL_ORDER: Channel[] = [...SHELVES.flatMap((shelf) => STATUSES.map((st) => channelFor(shelf, st))), ...TOGETHER];
+const CHANNEL_ORDER: Channel[] = [
+  ...STATUSES.map((st) => channelFor("watch", st)),
+  "tiers",
+  ...STATUSES.map((st) => channelFor("read", st)),
+  "read-tiers",
+  ...STATUSES.map((st) => channelFor("bucket", st)),
+  ...TOGETHER,
+];
 
 function Shell() {
   const tag = useApp((s) => s.active);
@@ -165,11 +174,12 @@ function Shell() {
         } else if (k === "w" && !e.repeat) {
           e.preventDefault();
           sfx.tap();
-          go(s.active, channelFor("watch", statusOfChannel(s.channel)));
+          go(s.active, isTierChannel(s.channel) ? "tiers" : channelFor("watch", statusOfChannel(s.channel)));
         } else if (k === "r" && !e.repeat) {
           e.preventDefault();
           sfx.tap();
-          go(s.active, channelFor(shelfOfChannel(s.channel) === "read" ? "watch" : "read", statusOfChannel(s.channel)));
+          const nextShelf = shelfOfChannel(s.channel) === "read" ? "watch" : "read";
+          go(s.active, isTierChannel(s.channel) ? tierChannelFor(nextShelf) : channelFor(nextShelf, statusOfChannel(s.channel)));
         } else if (k === "b" && !e.repeat) {
           e.preventDefault();
           sfx.tap();
@@ -304,13 +314,13 @@ function Shell() {
             <h1>{channelLabel(channel)}</h1>
             <span class="top-hint">{hint}</span>
           </div>
-          {isBoardChannel(channel) && (
+          {(isBoardChannel(channel) || isTierChannel(channel)) && (
             <div class="shelf-switch only-mobile" role="group" aria-label="Choose a list">
               {SHELVES.map((option) => (
                 <button key={option} aria-pressed={shelf === option} onClick={() => {
                   if (option === shelf) return;
                   sfx.tap();
-                  go(tag, channelFor(option, status));
+                  go(tag, isTierChannel(channel) && option !== "bucket" ? tierChannelFor(option) : channelFor(option, status));
                 }}>
                   {option === "watch" ? "Watch" : option === "read" ? "Read" : "Bucket"}
                 </button>
@@ -318,6 +328,20 @@ function Shell() {
             </div>
           )}
           <div class="top-actions">
+            {isBoardChannel(channel) && shelf !== "bucket" && (
+              <button
+                class="icon-btn only-mobile"
+                data-ic="trophy"
+                {...tip(`${shelf === "read" ? "Readlist" : "Watchlist"} Tier List`, "bottom")}
+                onClick={(e) => {
+                  spiceIcon(e.currentTarget);
+                  sfx.tap();
+                  go(tag, tierChannelFor(shelf));
+                }}
+              >
+                <Trophy size={18} />
+              </button>
+            )}
             {isBoardChannel(channel) ? (
               <div class={cx("filter", (filterOpen || filter) && "is-open")}>
                 <input
@@ -399,6 +423,8 @@ function Shell() {
                 filterTarget.current = target;
                 go(tag, target);
               }} />
+          ) : isTierChannel(channel) ? (
+            <TierList key={tag + channel} view={view} fixedShelf={channel === "read-tiers" ? "read" : "watch"} />
           ) : channel === "live" ? (
             <StreamStage tag={tag} view={view} />
           ) : channel === "sites" ? (
@@ -567,8 +593,10 @@ function MobileNav({ tag, channel }: { tag: string; channel: Channel }) {
           <button
             key={t.ch}
             class={cx("bnav-btn", on && "is-active")}
+            data-ic={CHANNEL_ANIM[t.ch]}
             aria-current={on ? "page" : undefined}
-            onClick={() => {
+            onClick={(e) => {
+              spiceIcon(e.currentTarget);
               if (!on) sfx.tap();
               go(tag, t.ch);
             }}

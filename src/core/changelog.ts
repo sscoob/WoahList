@@ -1,6 +1,15 @@
 // Newest first. The first note of the current version shows in the "Updated" toast.
 export const CHANGELOG: { version: string; date: string; notes: string[] }[] = [
   {
+    version: "1.9.0",
+    date: "2026-12-30",
+    notes: [
+      "Tier List right inside Watchlist and Readlist: open Watchlist → Tier List or Readlist → Tier List directly from the sidebar (or the phone top bar) with zero overlap between the two shelves.",
+      "Richer animated Edit List: 50 categorized icons plus any custom emoji, 18 color swatches plus a custom color picker, 7 list icon animations (Float, Pulse, Wiggle, Bounce, Spin, Shine), 4 badge styles, 7 sidebar header moods, custom tagline, Shuffle button, and live preview.",
+      "Animated sidebar & nav icons: every icon across Watchlist, Readlist, Bucketlist, Together, and the phone bar now plays its own snappy hover and tap animation to match the sounds.",
+    ],
+  },
+  {
     version: "1.8.0",
     date: "2026-12-30",
     notes: [

@@ -11,6 +11,16 @@ import { burst, type Burst } from "./fx";
 
 export const reduceMotion = () => !!app.get().settings.calm || typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+/** Triggers a crisp one-shot icon animation on click/tap (respects Less motion). */
+export function spiceIcon(el: Element | null) {
+  if (!el || reduceMotion()) return;
+  el.classList.remove("is-spiced");
+  void (el as HTMLElement).offsetWidth;
+  el.classList.add("is-spiced");
+  const clear = () => el.classList.remove("is-spiced");
+  el.addEventListener("animationend", clear, { once: true });
+}
+
 export function cx(...c: (string | false | null | undefined)[]) {
   return c.filter(Boolean).join(" ");
 }

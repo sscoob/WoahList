@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { Check, Copy, Download, Keyboard, KeyRound, Monitor, Moon, Share, ShieldCheck, Smartphone, Sun, Upload } from "lucide-preact";
+import { Check, Copy, Dices, Download, Keyboard, KeyRound, Monitor, Moon, Palette, Share, ShieldCheck, Smartphone, Sun, Upload } from "lucide-preact";
 import { app, closeModal, toast, useApp, type Modal } from "../core/store";
 import type { ThemePref } from "../core/theme";
 import {
@@ -17,7 +17,20 @@ import {
   updateSettings,
 } from "../core/engine";
 import { inviteLink } from "../core/invite";
-import { ROOM_ICONS, colorOf } from "../core/model";
+import {
+  COLORS,
+  LIST_BANNERS,
+  LIST_FX,
+  LIST_SHAPES,
+  LIST_SWATCHES,
+  ROOM_ICONS,
+  ROOM_ICON_GROUPS,
+  colorOf,
+  type ListBanner,
+  type ListFx,
+  type ListShape,
+  type Meta,
+} from "../core/model";
 import { safeUrl } from "../core/crdt";
 import { prettyHost } from "../core/match";
 import { CHANGELOG } from "../core/changelog";
@@ -82,15 +95,151 @@ export function DialogBody({ m }: { m: Modal }) {
 }
 
 // ---------------- create / join ----------------
-export function IconPicker(props: { icon: string; color: number; onIcon: (i: string) => void; onColor: (c: number) => void }) {
+const FX_LABEL: Record<ListFx, string> = {
+  none: "Still",
+  float: "Float",
+  pulse: "Pulse",
+  wiggle: "Wiggle",
+  bounce: "Bounce",
+  spin: "Spin",
+  shine: "Shine",
+};
+const SHAPE_LABEL: Record<ListShape, string> = {
+  squircle: "Squircle",
+  circle: "Circle",
+  ring: "Ring",
+  glow: "Glow",
+};
+const BANNER_LABEL: Record<ListBanner, string> = {
+  none: "Clean",
+  amber: "Amber",
+  ocean: "Ocean",
+  sunset: "Sunset",
+  aurora: "Aurora",
+  rose: "Rose",
+  midnight: "Midnight",
+};
+
+function closestClassicColor(hex: string): number {
+  const idx = COLORS.findIndex((c) => c.toLowerCase() === hex.toLowerCase());
+  if (idx >= 0) return idx;
+  const rgb = (h: string) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+  const [r, g, b] = rgb(hex);
+  let best = 0;
+  let bestD = Infinity;
+  COLORS.forEach((c, i) => {
+    const [cr, cg, cb] = rgb(c);
+    const d = (r - cr) ** 2 + (g - cg) ** 2 + (b - cb) ** 2;
+    if (d < bestD) {
+      bestD = d;
+      best = i;
+    }
+  });
+  return best;
+}
+
+export interface ListStyleDraft {
+  name: string;
+  desc: string;
+  icon: string;
+  color: number;
+  bg?: string;
+  fx: ListFx;
+  shape: ListShape;
+  banner: ListBanner;
+}
+
+export function IconPicker(props: {
+  icon: string;
+  color: number;
+  bg?: string;
+  fx?: ListFx;
+  shape?: ListShape;
+  banner?: ListBanner;
+  name?: string;
+  desc?: string;
+  full?: boolean;
+  onIcon: (i: string) => void;
+  onColor: (c: number, bg?: string) => void;
+  onFx?: (fx: ListFx) => void;
+  onShape?: (shape: ListShape) => void;
+  onBanner?: (banner: ListBanner) => void;
+  onRandomize?: () => void;
+}) {
+  const [cat, setCat] = useState<string>("all");
+  const activeColor = props.bg ?? colorOf(props.color);
+  const fx = props.fx ?? "none";
+  const shape = props.shape ?? "squircle";
+  const banner = props.banner ?? "none";
+  const icons = cat === "all" ? ROOM_ICONS : (ROOM_ICON_GROUPS.find((g) => g.id === cat)?.icons ?? ROOM_ICONS);
+
   return (
-    <div class="picker">
-      <div class="picker-preview" style={{ "--lc": colorOf(props.color) }}>
-        {props.icon}
+    <div class={cx("picker-rich", !props.full && "picker-rich--compact")}>
+      <div class="picker-banner" data-banner={banner} style={{ "--lc": activeColor }}>
+        <div class="picker-preview" data-shape={shape} data-fx={fx} style={{ "--lc": activeColor }}>
+          <span class="list-ico-glyph">{props.icon || "🍿"}</span>
+        </div>
+        <div class="picker-banner-text">
+          <b>{props.name?.trim() || "Your list"}</b>
+          <small>{props.desc?.trim() || (fx !== "none" ? `${FX_LABEL[fx]} animation · ${SHAPE_LABEL[shape]}` : "Live preview — synced to everyone")}</small>
+        </div>
+        {props.onRandomize && (
+          <button
+            type="button"
+            class="btn btn--ghost btn--xs picker-rand"
+            onClick={() => {
+              sfx.pop();
+              props.onRandomize!();
+            }}
+          >
+            <Dices size={14} /> Shuffle
+          </button>
+        )}
       </div>
-      <div class="picker-grids">
-        <div class="emoji-grid">
-          {ROOM_ICONS.map((e) => (
+
+      <div class="picker-section">
+        <div class="picker-sec-head">
+          <div class="chips picker-cats" role="tablist" aria-label="Icon category">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={cat === "all"}
+              class={cx("chip picker-cat", cat === "all" && "is-on")}
+              onClick={() => {
+                sfx.tap();
+                setCat("all");
+              }}
+            >
+              All
+            </button>
+            {ROOM_ICON_GROUPS.map((g) => (
+              <button
+                key={g.id}
+                type="button"
+                role="tab"
+                aria-selected={cat === g.id}
+                class={cx("chip picker-cat", cat === g.id && "is-on")}
+                onClick={() => {
+                  sfx.tap();
+                  setCat(g.id);
+                }}
+              >
+                {g.label}
+              </button>
+            ))}
+          </div>
+          <label class="picker-custom-emoji" title="Type any custom emoji or 1-2 letters">
+            <input
+              value={props.icon}
+              maxLength={8}
+              placeholder="Any…"
+              aria-label="Custom emoji"
+              onInput={(e) => props.onIcon((e.target as HTMLInputElement).value.slice(0, 8))}
+            />
+          </label>
+        </div>
+        <div class="emoji-grid emoji-grid--wide">
+          {icons.map((e) => (
             <button
               type="button"
               key={e}
@@ -104,8 +253,113 @@ export function IconPicker(props: { icon: string; color: number; onIcon: (i: str
             </button>
           ))}
         </div>
-        <ColorRow value={props.color} onChange={props.onColor} />
       </div>
+
+      <div class="picker-section">
+        <span class="picker-lbl">Color</span>
+        <div class="colors colors--rich">
+          {LIST_SWATCHES.map((hex) => {
+            const on = activeColor.toLowerCase() === hex.toLowerCase();
+            return (
+              <button
+                type="button"
+                key={hex}
+                class={cx("swatch", on && "is-on")}
+                style={{ background: hex }}
+                aria-label={`Color ${hex}`}
+                aria-pressed={on}
+                onClick={() => {
+                  props.onColor(closestClassicColor(hex), hex);
+                  sfx.tap();
+                }}
+              />
+            );
+          })}
+          <label class={cx("swatch swatch--custom", !LIST_SWATCHES.some((s) => s.toLowerCase() === activeColor.toLowerCase()) && "is-on")} title="Pick any custom color">
+            <Palette size={13} />
+            <input
+              type="color"
+              value={activeColor}
+              aria-label="Custom color"
+              onInput={(e) => {
+                const hex = (e.target as HTMLInputElement).value.toLowerCase();
+                if (/^#[0-9a-f]{6}$/.test(hex)) props.onColor(closestClassicColor(hex), hex);
+              }}
+            />
+          </label>
+        </div>
+      </div>
+
+      {props.onFx && (
+        <div class="picker-section">
+          <span class="picker-lbl">Icon animation</span>
+          <div class="chips picker-chips" role="radiogroup" aria-label="Icon animation">
+            {LIST_FX.map((opt) => (
+              <button
+                key={opt}
+                type="button"
+                role="radio"
+                aria-checked={fx === opt}
+                class={cx("chip", fx === opt && "is-on")}
+                onClick={() => {
+                  props.onFx!(opt);
+                  sfx.tap();
+                }}
+              >
+                {FX_LABEL[opt]}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {props.full && props.onShape && (
+        <div class="picker-section">
+          <span class="picker-lbl">Badge style</span>
+          <div class="chips picker-chips" role="radiogroup" aria-label="Badge style">
+            {LIST_SHAPES.map((opt) => (
+              <button
+                key={opt}
+                type="button"
+                role="radio"
+                aria-checked={shape === opt}
+                class={cx("chip", shape === opt && "is-on")}
+                onClick={() => {
+                  props.onShape!(opt);
+                  sfx.tap();
+                }}
+              >
+                {SHAPE_LABEL[opt]}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {props.full && props.onBanner && (
+        <div class="picker-section">
+          <span class="picker-lbl">Sidebar header mood</span>
+          <div class="chips picker-chips" role="radiogroup" aria-label="Sidebar header mood">
+            {LIST_BANNERS.map((opt) => (
+              <button
+                key={opt}
+                type="button"
+                role="radio"
+                aria-checked={banner === opt}
+                class={cx("chip picker-banner-chip", banner === opt && "is-on")}
+                data-banner-dot={opt}
+                onClick={() => {
+                  props.onBanner!(opt);
+                  sfx.tap();
+                }}
+              >
+                <i class="banner-dot" data-banner={opt} />
+                {BANNER_LABEL[opt]}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -113,8 +367,10 @@ export function IconPicker(props: { icon: string; color: number; onIcon: (i: str
 function CreateJoin({ joinCode }: { joinCode?: string }) {
   const [tab, setTab] = useState<"create" | "join">(joinCode !== undefined ? "join" : "create");
   const [name, setName] = useState("");
-  const [icon, setIcon] = useState(ROOM_ICONS[Math.floor(Math.random() * 6)]);
+  const [icon, setIcon] = useState(ROOM_ICONS[Math.floor(Math.random() * 10)]);
   const [color, setColor] = useState(0);
+  const [bg, setBg] = useState<string | undefined>(undefined);
+  const [fx, setFx] = useState<ListFx>("none");
   const [code, setCode] = useState(joinCode ?? "");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
@@ -123,7 +379,7 @@ function CreateJoin({ joinCode }: { joinCode?: string }) {
     e.preventDefault();
     if (busy) return;
     setBusy(true);
-    const tag = await createRoom(name || `${app.get().me?.name ?? "Our"}'s list`, icon, color);
+    const tag = await createRoom(name || `${app.get().me?.name ?? "Our"}'s list`, icon, color, { bg, fx });
     setBusy(false);
     if (!tag) return;
     sfx.success();
@@ -159,7 +415,19 @@ function CreateJoin({ joinCode }: { joinCode?: string }) {
       </div>
       {tab === "create" ? (
         <form class="dlg-body" onSubmit={create} key="c">
-          <IconPicker icon={icon} color={color} onIcon={setIcon} onColor={setColor} />
+          <IconPicker
+            icon={icon}
+            color={color}
+            bg={bg}
+            fx={fx}
+            name={name}
+            onIcon={setIcon}
+            onColor={(c, hex) => {
+              setColor(c);
+              setBg(hex);
+            }}
+            onFx={setFx}
+          />
           <label class="field">
             <span>List name</span>
             <input value={name} maxLength={40} placeholder="Movie night" autoFocus onInput={(e) => setName((e.target as HTMLInputElement).value)} />
@@ -334,15 +602,40 @@ function ListSettings() {
   const view = useApp((s) => (s.active ? s.views[s.active] : undefined));
   const meta = view?.meta ?? null;
   const [name, setName] = useState(meta?.name ?? "");
+  const [desc, setDesc] = useState(meta?.desc ?? "");
   const [icon, setIcon] = useState(meta?.icon ?? "🍿");
   const [color, setColor] = useState(meta?.color ?? 0);
+  const [bg, setBg] = useState<string | undefined>(meta?.bg);
+  const [fx, setFx] = useState<ListFx>(meta?.fx ?? "none");
+  const [shape, setShape] = useState<ListShape>(meta?.shape ?? "squircle");
+  const [banner, setBanner] = useState<ListBanner>(meta?.banner ?? "none");
   const [copiedMd, setCopiedMd] = useState(false);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(copyTimer.current), []);
   if (!tag) return null;
+  const randomize = () => {
+    const pick = <T,>(arr: readonly T[]) => arr[Math.floor(Math.random() * arr.length)];
+    const hex = pick(LIST_SWATCHES);
+    setIcon(pick(ROOM_ICONS));
+    setColor(closestClassicColor(hex));
+    setBg(hex);
+    setFx(pick(LIST_FX.slice(1)));
+    setShape(pick(LIST_SHAPES));
+    setBanner(pick(LIST_BANNERS.slice(1)));
+  };
   const save = (e: Event) => {
     e.preventDefault();
-    renameRoom(tag, { name: name.trim() || meta?.name || "Watchlist", icon, color });
+    const next: Meta = {
+      name: name.trim() || meta?.name || "Watchlist",
+      icon: icon.trim() || "🍿",
+      color,
+      ...(desc.trim() ? { desc: desc.trim().slice(0, 80) } : {}),
+      ...(bg ? { bg } : {}),
+      ...(fx !== "none" ? { fx } : {}),
+      ...(shape !== "squircle" ? { shape } : {}),
+      ...(banner !== "none" ? { banner } : {}),
+    };
+    renameRoom(tag, next);
     sfx.success();
     closeModal();
   };
@@ -373,14 +666,44 @@ function ListSettings() {
     toast("Downloaded JSON", { kind: "ok" });
   };
   return (
-    <div class="dlg">
+    <div class="dlg dlg--list-edit">
       <DlgHead title="Edit list" sub="Changes show up for everyone." />
       <form class="dlg-body" onSubmit={save}>
-        <IconPicker icon={icon} color={color} onIcon={setIcon} onColor={setColor} />
-        <label class="field">
-          <span>List name</span>
-          <input value={name} maxLength={40} onInput={(e) => setName((e.target as HTMLInputElement).value)} />
-        </label>
+        <IconPicker
+          full
+          icon={icon}
+          color={color}
+          bg={bg}
+          fx={fx}
+          shape={shape}
+          banner={banner}
+          name={name}
+          desc={desc}
+          onIcon={setIcon}
+          onColor={(c, hex) => {
+            setColor(c);
+            setBg(hex);
+          }}
+          onFx={setFx}
+          onShape={setShape}
+          onBanner={setBanner}
+          onRandomize={randomize}
+        />
+        <div class="edit-list-fields">
+          <label class="field">
+            <span>List name</span>
+            <input value={name} maxLength={40} onInput={(e) => setName((e.target as HTMLInputElement).value)} />
+          </label>
+          <label class="field">
+            <span>Tagline <small class="muted">(optional)</small></span>
+            <input
+              value={desc}
+              maxLength={80}
+              placeholder="e.g. Friday movie nights & anime"
+              onInput={(e) => setDesc((e.target as HTMLInputElement).value)}
+            />
+          </label>
+        </div>
         {view && (
           <div class="set-row export-row">
             <div>

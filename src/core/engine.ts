@@ -8,7 +8,7 @@ import type { Helper, ItemBase, Meta, ProgressVal, Regs, Status, Winner, Member 
 import * as relay from "./relay";
 import { cleanMove, moveD, openMove, rankMoves, sealMove, type Guest, type Move } from "./move";
 import type { Event } from "./relay";
-import { app, toast, isOnline, isBoardChannel, TOGETHER, type Channel, type Me, type Settings, type Presence } from "./store";
+import { app, toast, isOnline, isBoardChannel, isTierChannel, TOGETHER, type Channel, type Me, type Settings, type Presence } from "./store";
 import { sameWork } from "./match";
 import type { Result } from "./search";
 import { missingFrom, type ImportPlan, type PersonalEntry } from "./import";
@@ -1244,7 +1244,12 @@ export async function importTransfer(text: string, onBlocked?: (reason: string) 
 }
 
 // ---------- watchlists ----------
-export async function createRoom(name: string, icon: string, color: number): Promise<string | null> {
+export async function createRoom(
+  name: string,
+  icon: string,
+  color: number,
+  extra?: Partial<Omit<Meta, "name" | "icon" | "color">>,
+): Promise<string | null> {
   const code = encodeCode(newSecret());
   const rt = await openRoom(code);
   if (!rt || !me) return null;
@@ -1256,7 +1261,17 @@ export async function createRoom(name: string, icon: string, color: number): Pro
     lastRead: { ...s.lastRead, [tag]: Date.now() },
   }));
   saveRoomList({ add: code });
-  write(tag, [["meta", { name: name.trim() || "Watchlist", icon, color } satisfies Meta]]);
+  const meta: Meta = {
+    name: name.trim() || "Watchlist",
+    icon,
+    color,
+    ...(extra?.desc?.trim() ? { desc: extra.desc.trim() } : {}),
+    ...(extra?.bg ? { bg: extra.bg } : {}),
+    ...(extra?.fx && extra.fx !== "none" ? { fx: extra.fx } : {}),
+    ...(extra?.shape && extra.shape !== "squircle" ? { shape: extra.shape } : {}),
+    ...(extra?.banner && extra.banner !== "none" ? { banner: extra.banner } : {}),
+  };
+  write(tag, [["meta", meta]]);
   writeMember(tag);
   resubscribe();
   go(tag, "next");
@@ -1904,7 +1919,7 @@ export function go(tag: string | null, channel?: Channel) {
 function routeFromHash() {
   const m = location.hash.match(/^#\/l\/([0-9a-f]{24})\/([^/?#]+)/);
   if (m && rooms.has(m[1])) {
-    const ch = isBoardChannel(m[2]) ? m[2] : TOGETHER.find((ch) => ch === m[2]) ?? "next";
+    const ch = isBoardChannel(m[2]) || isTierChannel(m[2]) ? m[2] : TOGETHER.find((ch) => ch === m[2]) ?? "next";
     app.set({ active: m[1], channel: ch, drawer: false, modal: null });
     markRead(m[1]);
   }

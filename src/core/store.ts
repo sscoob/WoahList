@@ -6,13 +6,16 @@ import type { ThemePref } from "./theme";
 import type { PartyPing } from "./party";
 
 type BoardChannel = Status | `read-${Status}` | `bucket-${Status}`;
+export type TierChannel = "tiers" | "read-tiers";
 export const TOGETHER = ["live", "sites", "activity", "people"] as const;
-export type Channel = BoardChannel | typeof TOGETHER[number];
+export type Channel = BoardChannel | TierChannel | typeof TOGETHER[number];
 
 export const channelFor = (shelf: Shelf, st: Status): BoardChannel =>
   shelf === "read" ? `read-${st}` : shelf === "bucket" ? `bucket-${st}` : st;
+export const tierChannelFor = (shelf: "watch" | "read"): TierChannel => (shelf === "read" ? "read-tiers" : "tiers");
 export const isBoardChannel = (ch: string): ch is BoardChannel =>
   STATUSES.some((st) => ch === st || ch === channelFor("read", st) || ch === channelFor("bucket", st));
+export const isTierChannel = (ch: string): ch is TierChannel => ch === "tiers" || ch === "read-tiers";
 export const shelfOfChannel = (ch: Channel): Shelf =>
   ch.startsWith("bucket-") ? "bucket" : ch.startsWith("read-") ? "read" : "watch";
 export const statusOfChannel = (ch: Channel): Status =>

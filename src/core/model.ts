@@ -97,10 +97,27 @@ export interface Helper {
   pass: string;
 }
 
+export const LIST_FX = ["none", "float", "pulse", "wiggle", "bounce", "spin", "shine"] as const;
+export type ListFx = (typeof LIST_FX)[number];
+export const LIST_SHAPES = ["squircle", "circle", "ring", "glow"] as const;
+export type ListShape = (typeof LIST_SHAPES)[number];
+export const LIST_BANNERS = ["none", "amber", "ocean", "sunset", "aurora", "rose", "midnight"] as const;
+export type ListBanner = (typeof LIST_BANNERS)[number];
+
 export interface Meta {
   name: string;
   icon: string;
   color: number;
+  /** Optional short tagline shown under the list name (v1.9). */
+  desc?: string;
+  /** Optional custom hex color (#rrggbb) for the list badge & accent (v1.9). */
+  bg?: string;
+  /** Optional GPU-only list icon animation (v1.9). */
+  fx?: ListFx;
+  /** Optional list icon badge shape/style (v1.9). */
+  shape?: ListShape;
+  /** Optional sidebar header mood theme (v1.9). */
+  banner?: ListBanner;
 }
 
 export interface Reg {
@@ -273,8 +290,24 @@ export function sortEpKeys(a: string, b: string): number {
 /** Member and watchlist colors. Index is what's stored. */
 export const COLORS = ["#ffc53d", "#ff6b6b", "#ff8fd0", "#b18cff", "#5b8cff", "#3dd6f5", "#3ddc97", "#a3e635", "#f2f2f2"];
 export const colorOf = (i: number | undefined) => COLORS[(i ?? 0) % COLORS.length] ?? COLORS[0];
+export const metaColorOf = (meta: Pick<Meta, "color" | "bg"> | null | undefined) => meta?.bg ?? colorOf(meta?.color);
 
-export const ROOM_ICONS = ["🍿", "🎬", "📺", "👀", "🔥", "🌙", "⭐", "🎮", "🛸", "🐙", "🍕", "🎧", "👻", "🌊", "🍜", "💀"];
+/** Rich hex palette for Edit List customization (v1.9). */
+export const LIST_SWATCHES = [
+  "#ffc53d", "#f59e0b", "#fb923c", "#ff6b6b", "#f43f5e", "#ff5ca8",
+  "#e879f9", "#a855f7", "#818cf8", "#5b8cff", "#38bdf8", "#22d3ee",
+  "#14b8a6", "#3ddc97", "#a3e635", "#94a3b8", "#f2f2f2", "#3f3f46",
+] as const;
+
+export const ROOM_ICON_GROUPS: readonly { id: string; label: string; icons: readonly string[] }[] = [
+  { id: "screen", label: "Watch", icons: ["🍿", "🎬", "📺", "👀", "🎞️", "📽️", "🎭", "🎪", "🎟️", "📼"] },
+  { id: "read", label: "Reading", icons: ["⛩️", "🌸", "📚", "📖", "🐉", "⚡", "🗡️", "🦊", "🍥", "🎴"] },
+  { id: "vibes", label: "Vibes", icons: ["🔥", "🌙", "⭐", "✨", "💫", "🌊", "🌈", "❄️", "☁️", "☄️"] },
+  { id: "fun", label: "Hangout", icons: ["🎮", "🎧", "🍕", "🍜", "☕", "🧋", "🎲", "🏆", "🎸", "🚀"] },
+  { id: "wild", label: "Wild", icons: ["👻", "💀", "🛸", "🐙", "👽", "🦖", "🖤", "💎", "🦋", "🧸"] },
+];
+
+export const ROOM_ICONS = ROOM_ICON_GROUPS.flatMap((g) => [...g.icons]);
 
 export const RATING_MIN = -10;
 export const RATING_MAX = 11;
