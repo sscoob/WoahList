@@ -296,7 +296,9 @@ export function ImportJson({ tag }: { tag: string }) {
       busy.current = false;
     }
   };
-  const ratingCount = plan ? plan.personal.filter((p) => p.rating !== undefined).length : 0;
+  const ratingCount = plan
+    ? plan.personal.reduce((n, p) => n + (p.rating !== undefined ? 1 : 0) + Object.keys(p.epRatings ?? {}).length, 0)
+    : 0;
   return (
     <>
       <input ref={picker} hidden type="file" accept=".json,application/json" onChange={(e) => {

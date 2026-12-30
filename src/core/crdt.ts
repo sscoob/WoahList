@@ -17,6 +17,7 @@ import {
   RATING_MAX,
   RATING_MIN,
   STATUSES,
+  fmtEpKey,
   isBucketCat,
   isFmt,
   normalizeTags,
@@ -24,8 +25,9 @@ import {
 
 const KINDS: Kind[] = ["movie", "show", "anime", "video", "book", "game", "other"];
 const ID = "[a-z0-9]{4,24}";
+const EP = "s\\d{1,3}e(?:[1-9]\\d{0,3})";
 const PUB = "[0-9a-f]{64}";
-const KEY_RE = new RegExp(`^(?:meta|turn|[isdlpt]:${ID}|[rnv]:${ID}:${PUB}|m:${PUB})$`);
+const KEY_RE = new RegExp(`^(?:meta|turn|[isdlpt]:${ID}|[rnv]:${ID}:${PUB}|e[rn]:${ID}:${EP}:${PUB}|m:${PUB})$`);
 const MAX_T = 1e13;
 /** Rejects wildly future clocks (>7 days ahead) so a hostile or broken clock can never freeze writes. */
 const FUTURE_DRIFT_MS = 7 * 86400_000;
@@ -149,6 +151,8 @@ export function cleanHelper(v: unknown): Helper | null | undefined {
 /** Validates one register value for its key. undefined = reject. */
 export function cleanValue(key: string, v: unknown): unknown {
   if (key === "turn") return cleanHelper(v);
+  if (key.startsWith("er:")) return v === null ? null : int(v, RATING_MIN, RATING_MAX);
+  if (key.startsWith("en:")) return typeof v === "string" ? v.trim().slice(0, 280) : undefined;
   switch (key[0]) {
     case "m":
       return key === "meta" ? cleanMeta(v) : cleanMember(v);
@@ -183,7 +187,7 @@ export function sanitizeRegs(raw: unknown, author: string, limit = 20000, maxT =
   for (const [key, reg] of Object.entries(o)) {
     if (++n > limit) break;
     if (!KEY_RE.test(key)) continue;
-    if ("rnv".includes(key[0]) && !key.endsWith(":" + author)) continue;
+    if (("rnv".includes(key[0]) || key.startsWith("er:") || key.startsWith("en:")) && !key.endsWith(":" + author)) continue;
     if (key.startsWith("m:") && key.slice(2) !== author) continue;
     const r = obj(reg);
     const t = num(r?.t);
@@ -241,6 +245,12 @@ export interface Item extends ItemBase {
   status: StatusVal;
   statusBy: string;
   ratings: Record<string, number>;
+  /** Direct overall ratings (`r:<id>:<pub>`), stored when an item also has episode ratings. */
+  directRatings?: Record<string, number>;
+  /** Per-episode ratings: epKey ("s1e1") -> { [pub]: -10..11 }. */
+  epRatings?: Record<string, Record<string, number>>;
+  /** Per-episode hot takes: epKey ("s1e1") -> { [pub]: { text, t } }. */
+  epTakes?: Record<string, Record<string, { text: string; t: number }>>;
   tags: string[];
   votes: string[];
   takes: Record<string, { text: string; t: number }>;
@@ -322,10 +332,13 @@ export function deriveView(win: Map<string, Winner>, prev?: RoomView): RoomView 
   const statuses = new Map<string, Winner>();
   const removed = new Map<string, Winner>();
   const ratings = new Map<string, Record<string, number>>();
+  const epRatings = new Map<string, Record<string, Record<string, number>>>();
+  const epTakes = new Map<string, Record<string, Record<string, { text: string; t: number }>>>();
   const votes = new Map<string, string[]>();
   const takes = new Map<string, Record<string, { text: string; t: number }>>();
   const progresses = new Map<string, Winner>();
   const rateWins: [string, string, Winner][] = [];
+  const epRateWins: [string, string, string, Winner][] = [];
   const sites: SiteView[] = [];
   const members: MemberView[] = [];
   let meta: Winner | undefined;
@@ -337,7 +350,7 @@ export function deriveView(win: Map<string, Winner>, prev?: RoomView): RoomView 
       continue;
     }
     if (key === "turn") continue;
-    const [p, id, who] = key.split(":");
+    const [p, id, a, b] = key.split(":");
     switch (p) {
       case "i":
         bases.set(id, w);
@@ -351,7 +364,7 @@ export function deriveView(win: Map<string, Winner>, prev?: RoomView): RoomView 
       case "v":
         if (w.v === true) {
           const voters = votes.get(id) ?? [];
-          voters.push(who);
+          voters.push(a);
           votes.set(id, voters);
         }
         break;
@@ -359,15 +372,34 @@ export function deriveView(win: Map<string, Winner>, prev?: RoomView): RoomView 
         if (typeof w.v === "number") {
           let m = ratings.get(id);
           if (!m) ratings.set(id, (m = {}));
-          m[who] = w.v;
+          m[a] = w.v;
         }
-        rateWins.push([id, who, w]);
+        rateWins.push([id, a, w]);
+        break;
+      case "er":
+        if (typeof w.v === "number") {
+          let byEp = epRatings.get(id);
+          if (!byEp) epRatings.set(id, (byEp = {}));
+          let byWho = byEp[a];
+          if (!byWho) byEp[a] = byWho = {};
+          byWho[b] = w.v;
+        }
+        epRateWins.push([id, a, b, w]);
+        break;
+      case "en":
+        if (typeof w.v === "string" && w.v) {
+          let byEp = epTakes.get(id);
+          if (!byEp) epTakes.set(id, (byEp = {}));
+          let byWho = byEp[a];
+          if (!byWho) byEp[a] = byWho = {};
+          byWho[b] = { text: w.v, t: w.t };
+        }
         break;
       case "n":
         if (typeof w.v === "string" && w.v) {
           let m = takes.get(id);
           if (!m) takes.set(id, (m = {}));
-          m[who] = { text: w.v, t: w.t };
+          m[a] = { text: w.v, t: w.t };
         }
         break;
       case "l":
@@ -396,8 +428,30 @@ export function deriveView(win: Map<string, Winner>, prev?: RoomView): RoomView 
     const base = w.v as ItemBase;
     const sw = statuses.get(id);
     const status = (sw?.v as StatusVal | undefined) ?? { st: "backlog", at: base.at, q: base.at };
-    const r = ratings.get(id) ?? {};
-    const vals = Object.values(r);
+    const direct = ratings.get(id) ?? {};
+    const eps = epRatings.get(id);
+    const eTakes = epTakes.get(id);
+    // When a member has rated episodes on this show, their episode mean automatically becomes their show rating.
+    let effective: Record<string, number>;
+    if (eps) {
+      effective = { ...direct };
+      const sums = new Map<string, { sum: number; n: number }>();
+      for (const byWho of Object.values(eps)) {
+        for (const [who, val] of Object.entries(byWho)) {
+          const cur = sums.get(who);
+          if (cur) {
+            cur.sum += val;
+            cur.n++;
+          } else {
+            sums.set(who, { sum: val, n: 1 });
+          }
+        }
+      }
+      for (const [who, { sum, n }] of sums) effective[who] = sum / n;
+    } else {
+      effective = direct;
+    }
+    const vals = Object.values(effective);
     const pw = progresses.get(id);
     const prog = (pw?.v as ProgressVal | null | undefined) ?? undefined;
     let item: Item = {
@@ -405,7 +459,9 @@ export function deriveView(win: Map<string, Winner>, prev?: RoomView): RoomView 
       id,
       status,
       statusBy: sw?.by ?? base.by,
-      ratings: r,
+      ratings: effective,
+      ...(eps ? { epRatings: eps, ...(Object.keys(direct).length ? { directRatings: direct } : {}) } : {}),
+      ...(eTakes ? { epTakes: eTakes } : {}),
       tags: (win.get("t:" + id)?.v as string[] | undefined) ?? [],
       votes: votes.get(id)?.sort() ?? [],
       takes: takes.get(id) ?? {},
@@ -471,6 +527,20 @@ export function deriveView(win: Map<string, Winner>, prev?: RoomView): RoomView 
         title,
         rating: w.v as number,
         text: takes.get(id)?.[who]?.text,
+      });
+  }
+  for (const [id, ep, who, w] of epRateWins) {
+    const title = titleOf(id);
+    if (title && typeof w.v === "number")
+      activity.push({
+        key: `er:${id}:${ep}:${who}`,
+        type: "rated",
+        by: who,
+        t: w.t,
+        itemId: id,
+        title: `${title} · ${fmtEpKey(ep)}`,
+        rating: w.v,
+        text: epTakes.get(id)?.[ep]?.[who]?.text,
       });
   }
   for (const [id, m] of takes) {

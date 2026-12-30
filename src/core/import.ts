@@ -1,5 +1,5 @@
 import { cleanItemFields, cleanProgress, cleanSite, cleanValue, type ItemFields, type RoomView } from "./crdt";
-import { catOf, normalizeTags, RATING_MAX, RATING_MIN, STATUSES, type Cat, type ProgressVal, type Site, type Status } from "./model";
+import { EP_KEY_RE, catOf, normalizeTags, RATING_MAX, RATING_MIN, STATUSES, type Cat, type ProgressVal, type Site, type Status } from "./model";
 import { catsMatch, norm } from "./match";
 
 interface BackupItem extends ItemFields {
@@ -89,6 +89,8 @@ export interface PersonalEntry {
   fields: ItemFields;
   rating?: number;
   take?: string;
+  epRatings?: Record<string, number>;
+  epTakes?: Record<string, string>;
 }
 
 /**
@@ -121,8 +123,12 @@ export function extractPersonalBackup(text: string, me: { pub: string; name?: st
   };
   const hasOwnPub = items.some((entry) => {
     if (!entry || typeof entry !== "object") return false;
-    const e = entry as { ratings?: Record<string, unknown>; takes?: Record<string, unknown> };
-    return (!!e.ratings && me.pub in e.ratings) || (!!e.takes && me.pub in e.takes);
+    const e = entry as { ratings?: Record<string, unknown>; takes?: Record<string, unknown>; episodes?: Record<string, { ratings?: Record<string, unknown>; takes?: Record<string, unknown> }> };
+    if ((!!e.ratings && me.pub in e.ratings) || (!!e.takes && me.pub in e.takes)) return true;
+    if (e.episodes && typeof e.episodes === "object") {
+      return Object.values(e.episodes).some((ep) => (!!ep?.ratings && me.pub in ep.ratings) || (!!ep?.takes && me.pub in ep.takes));
+    }
+    return false;
   });
   const byName = !hasOwnPub;
   const out: PersonalEntry[] = [];
@@ -136,8 +142,32 @@ export function extractPersonalBackup(text: string, me: { pub: string; name?: st
     const rVal = typeof rObj?.value === "number" && Number.isInteger(rObj.value) && rObj.value >= RATING_MIN && rObj.value <= RATING_MAX ? rObj.value : undefined;
     const tVal = typeof tObj?.text === "string" ? (cleanValue(`n:${e.id}:${me.pub}`, tObj.text) as string | undefined) : undefined;
     const take = tVal || undefined;
-    if (rVal !== undefined || take) {
-      out.push({ sourceId: e.id, fields, ...(rVal !== undefined ? { rating: rVal } : {}), ...(take ? { take } : {}) });
+    const epRatings: Record<string, number> = {};
+    const epTakes: Record<string, string> = {};
+    if (e.episodes && typeof e.episodes === "object" && !Array.isArray(e.episodes)) {
+      for (const [ep, epRaw] of Object.entries(e.episodes as Record<string, unknown>)) {
+        if (!EP_KEY_RE.test(ep) || !epRaw || typeof epRaw !== "object" || Array.isArray(epRaw)) continue;
+        const epObj = epRaw as { ratings?: Record<string, unknown>; takes?: Record<string, unknown> };
+        const er = pickFor(epObj.ratings, byName) as { value?: unknown } | undefined;
+        const et = pickFor(epObj.takes, byName) as { text?: unknown } | undefined;
+        if (typeof er?.value === "number" && Number.isInteger(er.value) && er.value >= RATING_MIN && er.value <= RATING_MAX) {
+          epRatings[ep] = er.value;
+        }
+        const cleanEt = typeof et?.text === "string" ? (cleanValue(`en:${e.id}:${ep}:${me.pub}`, et.text) as string | undefined) : undefined;
+        if (cleanEt) epTakes[ep] = cleanEt;
+      }
+    }
+    const hasEpR = Object.keys(epRatings).length > 0;
+    const hasEpT = Object.keys(epTakes).length > 0;
+    if (rVal !== undefined || take || hasEpR || hasEpT) {
+      out.push({
+        sourceId: e.id,
+        fields,
+        ...(rVal !== undefined ? { rating: rVal } : {}),
+        ...(take ? { take } : {}),
+        ...(hasEpR ? { epRatings } : {}),
+        ...(hasEpT ? { epTakes } : {}),
+      });
     }
   }
   return out;

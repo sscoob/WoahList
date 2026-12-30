@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ArrowDown, ArrowUp, ArrowUpToLine, Check, ChevronLeft, ChevronRight, Clock, Copy, ExternalLink, Eye, EyeOff, FolderInput, MapPin, Pencil, Play, Trash, X } from "lucide-preact";
 import { channelFor, closeModal, openModal, toast, useApp } from "../core/store";
 import { copyItemToRoom, editItem, go, moveInNext, moveToTop, rate, removeItem, restoreItem, setProgress, setTags, setTake, setWatching, startParty, updateSettings } from "../core/engine";
-import { BUCKET_CATS, BUCKET_CAT_LABEL, CATS, CAT_LABEL, MAX_TAGS, STATUSES, SHELF_LABEL, SHELF_STATUS_INFO, isMovieItem, shelfOf, bumpProgress, catOf, colorOf, isReading, normalizeTags, ratingLabel, splitCat, type BucketCat, type Cat, type Fmt, type Kind, type ProgressVal, type Status } from "../core/model";
+import { BUCKET_CATS, BUCKET_CAT_LABEL, CATS, CAT_LABEL, MAX_TAGS, STATUSES, SHELF_LABEL, SHELF_STATUS_INFO, isEpisodicItem, isMovieItem, shelfOf, bumpProgress, catOf, colorOf, isReading, normalizeTags, ratingLabel, splitCat, type BucketCat, type Cat, type Fmt, type Kind, type ProgressVal, type Status } from "../core/model";
 import { neighborIds } from "../core/board";
 import { safeUrl, shelfItems } from "../core/crdt";
 import { fetchRuntimeForItem, formatHours, movieMinutes } from "../core/runtime";
@@ -10,6 +10,7 @@ import { prettyHost, siteSearchUrl } from "../core/search";
 import { sfx } from "../core/sfx";
 import { Avatar, BucketIcon, copyText, favicon, Poster, RatingChip, KindIcon, cx, navigateChoices, timeAgo, tip, useActiveRect } from "./common";
 import { RatingSlider } from "./RatingSlider";
+import { EpisodesSection } from "./Episodes";
 import { moveItem, VoteButton } from "./Board";
 import { artOf, imdbOf } from "../core/art";
 import { Backdrop, TitleArt, useFlight } from "./Art";
@@ -77,6 +78,7 @@ export function ItemSheet({ id, ids }: { id: string; ids?: string[] }) {
   const [partyOpen, setPartyOpen] = useState(false);
   const [copyOpen, setCopyOpen] = useState(false);
   const [revealed, setRevealed] = useState(false);
+  const [overallOpen, setOverallOpen] = useState(false);
   const [rtRev, setRtRev] = useState(0);
   const [copiedTitle, setCopiedTitle] = useState(false);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -94,6 +96,10 @@ export function ItemSheet({ id, ids }: { id: string; ids?: string[] }) {
   );
 
   useEffect(() => () => clearTimeout(copyTimer.current), []);
+  useEffect(() => {
+    setOverallOpen(false);
+    setRevealed(false);
+  }, [id]);
 
   useEffect(() => {
     if (!item || !isMovieItem(item) || item.mins !== undefined) return;
@@ -136,6 +142,20 @@ export function ItemSheet({ id, ids }: { id: string; ids?: string[] }) {
   }
 
   const myRating = item.ratings[me.pub] ?? null;
+  const episodic = isEpisodicItem(item) || !!item.epRatings;
+  const myEpCount = useMemo(() => {
+    if (!item.epRatings) return 0;
+    let n = 0;
+    for (const byWho of Object.values(item.epRatings)) if (byWho[me.pub] !== undefined) n++;
+    return n;
+  }, [item.epRatings, me.pub]);
+  const myDirectRating = item.directRatings ? item.directRatings[me.pub] ?? null : myEpCount > 0 ? null : myRating;
+  const epCountOf = (pub: string) => {
+    if (!item.epRatings) return 0;
+    let n = 0;
+    for (const byWho of Object.values(item.epRatings)) if (byWho[pub] !== undefined) n++;
+    return n;
+  };
   const others = view.members
     .filter((m) => m.pub !== me.pub && (!m.left || item.ratings[m.pub] !== undefined))
     .sort((a, b) => (item.ratings[b.pub] ?? -99) - (item.ratings[a.pub] ?? -99));
@@ -466,23 +486,84 @@ export function ItemSheet({ id, ids }: { id: string; ids?: string[] }) {
 
         <TagEditor tags={item.tags} presets={isBucket ? BUCKET_MOODS : MOODS} save={(tags) => setTags(tag, item.id, tags)} />
 
+        {episodic && <EpisodesSection tag={tag} item={item} view={view} me={me} blind={blind} />}
+
         <section class="sheet-sec">
-          <h4>{isBucket ? "Rate the experience" : "Your rating"}</h4>
-          <RatingSlider
-            value={myRating}
-            onCommit={(v) => {
-              rate(tag, item.id, v);
-            }}
-          />
-          <TakeInput
-            key={item.id}
-            initial={item.takes[me.pub]?.text ?? ""}
-            placeholder={isBucket ? "How was it? (optional)" : "Your hot take (optional)"}
-            onSave={(t) => {
-              setTake(tag, item.id, t);
-              sfx.pop();
-            }}
-          />
+          {episodic && myEpCount > 0 ? (
+            <>
+              <div class="sheet-sec-head">
+                <h4>Your show score</h4>
+                {myDirectRating !== null && (
+                  <button
+                    type="button"
+                    class="link-btn"
+                    onClick={() => {
+                      rate(tag, item.id, null);
+                      sfx.unpop();
+                    }}
+                  >
+                    Clear old overall ({myDirectRating})
+                  </button>
+                )}
+              </div>
+              <div class="ep-show-score">
+                {myRating !== null && <RatingChip value={myRating} size="md" />}
+                <div>
+                  <b>{myRating !== null ? ratingLabel(myRating) : ""}</b>
+                  <small>Calculated automatically from your {myEpCount} rated {myEpCount === 1 ? "episode" : "episodes"}.</small>
+                </div>
+              </div>
+              <TakeInput
+                key={item.id}
+                initial={item.takes[me.pub]?.text ?? ""}
+                placeholder="Overall show hot take (optional)"
+                onSave={(t) => {
+                  setTake(tag, item.id, t);
+                  sfx.pop();
+                }}
+              />
+            </>
+          ) : episodic && myDirectRating === null && !overallOpen ? (
+            <div class="ep-overall-opt">
+              <span>Want to give one overall score instead of rating episodes?</span>
+              <button
+                type="button"
+                class="btn btn--ghost btn--sm"
+                onClick={() => {
+                  sfx.tap();
+                  setOverallOpen(true);
+                }}
+              >
+                Overall rating
+              </button>
+            </div>
+          ) : (
+            <>
+              <div class="sheet-sec-head">
+                <h4>{isBucket ? "Rate the experience" : episodic ? "Overall rating" : "Your rating"}</h4>
+                {episodic && myDirectRating === null && (
+                  <button type="button" class="link-btn" onClick={() => setOverallOpen(false)}>
+                    Hide
+                  </button>
+                )}
+              </div>
+              <RatingSlider
+                value={myDirectRating}
+                onCommit={(v) => {
+                  rate(tag, item.id, v);
+                }}
+              />
+              <TakeInput
+                key={item.id}
+                initial={item.takes[me.pub]?.text ?? ""}
+                placeholder={isBucket ? "How was it? (optional)" : "Your hot take (optional)"}
+                onSave={(t) => {
+                  setTake(tag, item.id, t);
+                  sfx.pop();
+                }}
+              />
+            </>
+          )}
           {myRating !== null && item.status.st !== "done" && (
             <button class="hint-btn" onClick={(e) => moveItem(tag, item, "done", e.currentTarget)}>
               {isBucket ? "Did it? Mark as Checked Off" : `${reading ? "Read" : "Rated"} it? Mark as Finished`}
@@ -537,12 +618,19 @@ export function ItemSheet({ id, ids }: { id: string; ids?: string[] }) {
               others.map((m) => {
                 const v = item.ratings[m.pub];
                 const take = item.takes[m.pub]?.text;
+                const epsN = epCountOf(m.pub);
                 return (
                   <div class={cx("vote", v === undefined && "is-none")} key={m.pub}>
                     <Avatar name={m.name} color={m.color} size={30} />
                     <div class="vote-text">
                       <b style={{ "--mc": colorOf(m.color) }}>{m.name}</b>
-                      {take ? <span class="vote-take">“{take}”</span> : <span class="muted">{v === undefined ? "Hasn't rated" : ratingLabel(v)}</span>}
+                      {take ? (
+                        <span class="vote-take">“{take}”{epsN > 0 ? ` · ${epsN} ${epsN === 1 ? "ep" : "eps"}` : ""}</span>
+                      ) : (
+                        <span class="muted">
+                          {v === undefined ? "Hasn't rated" : epsN > 0 ? `${ratingLabel(v)} · from ${epsN} ${epsN === 1 ? "ep" : "eps"}` : ratingLabel(v)}
+                        </span>
+                      )}
                     </div>
                     {v !== undefined ? <RatingChip value={v} size="md" /> : <span class="rchip rchip--none">–</span>}
                   </div>

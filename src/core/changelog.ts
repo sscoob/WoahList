@@ -1,6 +1,15 @@
 // Newest first. The first note of the current version shows in the "Updated" toast.
 export const CHANGELOG: { version: string; date: string; notes: string[] }[] = [
   {
+    version: "1.8.0",
+    date: "2026-12-30",
+    notes: [
+      "Episode ratings for shows & anime: open any TV show or anime series to browse seasons and rate individual episodes (-10 to 11) with per-episode hot takes, friend comparisons, spoiler-free protection, and one-tap progress updates.",
+      "Your show score updates automatically from the average of your rated episodes (powering cards, Crew Stats, Tier List, and Year Recap), while existing overall show ratings stay untouched.",
+      "Seasons and episode titles load automatically from IMDb, TVmaze, AniList, Kitsu, and Wikipedia — and you can add custom episodes or seasons anytime.",
+    ],
+  },
+  {
     version: "1.7.1",
     date: "2026-12-30",
     notes: [

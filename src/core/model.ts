@@ -234,6 +234,42 @@ export const isMovieItem = (item: Pick<ItemBase, "kind" | "bucket" | "sub">): bo
   return /^(?:anime\s+)?movie\b/i.test(sub) || (/\b(?:anime|animated)\s+(?:feature\s+)?film\b/i.test(sub) && !/\b(?:series|television|tv)\b/i.test(sub));
 };
 
+/** True for TV shows and anime series (media with seasons and episodes). */
+export const isEpisodicItem = (item: Pick<ItemBase, "kind" | "bucket" | "sub">): boolean =>
+  !item.bucket && (item.kind === "show" || (item.kind === "anime" && !isMovieItem(item)));
+
+export const EP_KEY_RE = /^s(\d{1,3})e(\d{1,4})$/;
+
+export function makeEpKey(season: number, episode: number): string | null {
+  if (!Number.isInteger(season) || season < 0 || season > 999) return null;
+  if (!Number.isInteger(episode) || episode < 1 || episode > 9999) return null;
+  return `s${season}e${episode}`;
+}
+
+export function parseEpKey(key: string): { season: number; episode: number } | null {
+  const m = EP_KEY_RE.exec(key);
+  if (!m) return null;
+  const season = Number(m[1]);
+  const episode = Number(m[2]);
+  return episode >= 1 ? { season, episode } : null;
+}
+
+export function fmtEpKey(key: string): string {
+  const p = parseEpKey(key);
+  if (!p) return key;
+  return p.season === 0 ? `Special E${p.episode}` : `S${p.season} E${p.episode}`;
+}
+
+export function sortEpKeys(a: string, b: string): number {
+  const pa = parseEpKey(a);
+  const pb = parseEpKey(b);
+  if (!pa || !pb) return a.localeCompare(b);
+  // Regular seasons (1, 2, ...) come before Specials (0).
+  const sa = pa.season === 0 ? 1000 : pa.season;
+  const sb = pb.season === 0 ? 1000 : pb.season;
+  return sa - sb || pa.episode - pb.episode;
+}
+
 /** Member and watchlist colors. Index is what's stored. */
 export const COLORS = ["#ffc53d", "#ff6b6b", "#ff8fd0", "#b18cff", "#5b8cff", "#3dd6f5", "#3ddc97", "#a3e635", "#f2f2f2"];
 export const colorOf = (i: number | undefined) => COLORS[(i ?? 0) % COLORS.length] ?? COLORS[0];
@@ -244,16 +280,17 @@ export const RATING_MIN = -10;
 export const RATING_MAX = 11;
 
 export function ratingLabel(v: number): string {
-  if (v >= 11) return "WOAH";
-  if (v === 10) return "Perfect";
-  if (v >= 8) return "Great";
-  if (v >= 6) return "Good";
-  if (v >= 4) return "Fine";
-  if (v >= 1) return "Meh";
-  if (v === 0) return "Nothing";
-  if (v >= -3) return "Not it";
-  if (v >= -6) return "Bad";
-  if (v >= -9) return "Awful";
+  if (v >= 10.95) return "WOAH";
+  const n = Math.round(v);
+  if (n >= 10) return "Perfect";
+  if (n >= 8) return "Great";
+  if (n >= 6) return "Good";
+  if (n >= 4) return "Fine";
+  if (n >= 1) return "Meh";
+  if (n === 0) return "Nothing";
+  if (n >= -3) return "Not it";
+  if (n >= -6) return "Bad";
+  if (n >= -9) return "Awful";
   return "A crime";
 }
 

@@ -90,7 +90,7 @@ export function computeRoomStats(view: RoomView, myPub?: string): RoomStats {
       rated.set(pub, list);
       totalRatings++;
       ratingSum += val;
-      if (val === 11) tierCounts.woah++;
+      if (val >= 10.95) tierCounts.woah++;
       else if (val >= 8) tierCounts.great++;
       else if (val >= 4) tierCounts.good++;
       else if (val >= 0) tierCounts.meh++;
@@ -148,7 +148,7 @@ export function computeRoomStats(view: RoomView, myPub?: string): RoomStats {
       if (r !== undefined) {
         count++;
         sum += r;
-        if (r === 11) elevens++;
+        if (r >= 10.95) elevens++;
       }
     }
     if (count >= MIN_RATINGS_FOR_AWARD) {
@@ -229,7 +229,7 @@ export function computeRoomStats(view: RoomView, myPub?: string): RoomStats {
       if (v < min) min = v;
       if (v > max) max = v;
     }
-    const spread = max - min;
+    const spread = Math.round((max - min) * 10) / 10;
     if (spread < MIN_CONTROVERSY_SPREAD) continue;
     if (
       !mostControversial ||

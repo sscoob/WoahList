@@ -1,5 +1,5 @@
 import { shelfItems, type RoomView } from "./crdt";
-import { BUCKET_CAT_LABEL, CAT_LABEL, SHELVES, STATUSES, SHELF_LABEL, SHELF_STATUS_INFO, catOf, fmtRating, ratingLabel, type Shelf } from "./model";
+import { BUCKET_CAT_LABEL, CAT_LABEL, SHELVES, STATUSES, SHELF_LABEL, SHELF_STATUS_INFO, catOf, fmtEpKey, fmtRating, ratingLabel, sortEpKeys, type Shelf } from "./model";
 
 export function exportRoomMarkdown(view: RoomView): string {
   const title = [view.meta?.icon, view.meta?.name || "Watchlist"].filter(Boolean).join(" ");
@@ -47,9 +47,20 @@ function appendStatuses(lines: string[], view: RoomView, groups: RoomView["bySta
         const r = item.ratings[pub];
         const take = item.takes[pub]?.text;
         const parts: string[] = [];
-        if (r !== undefined) parts.push(`${fmtRating(r)}/10 (${ratingLabel(r)})`);
+        if (r !== undefined) parts.push(`${fmtRating(Math.round(r * 10) / 10)}/10 (${ratingLabel(r)})`);
         if (take) parts.push(`"${take}"`);
         if (parts.length) lines.push(`  - ${who}: ${parts.join(" — ")}`);
+      }
+      if (item.epRatings) {
+        const epKeys = Object.keys(item.epRatings).sort(sortEpKeys);
+        for (const ep of epKeys) {
+          const epVals = Object.entries(item.epRatings[ep]).map(([pub, val]) => {
+            const who = view.memberMap.get(pub)?.name ?? "Someone";
+            const tk = item.epTakes?.[ep]?.[pub]?.text;
+            return `${who} ${fmtRating(val)}/10${tk ? ` ("${tk}")` : ""}`;
+          });
+          if (epVals.length) lines.push(`  - ${fmtEpKey(ep)}: ${epVals.join(", ")}`);
+        }
       }
     }
   }
@@ -93,7 +104,7 @@ export function exportRoomJson(view: RoomView): string {
         addedBy: view.memberMap.get(it.by)?.name ?? it.by,
         avgRating: it.avg !== null ? Math.round(it.avg * 10) / 10 : null,
         ratings: Object.fromEntries(
-          Object.entries(it.ratings).map(([pub, value]) => [
+          Object.entries(it.directRatings ?? (it.epRatings ? {} : it.ratings)).map(([pub, value]) => [
             pub,
             { name: view.memberMap.get(pub)?.name ?? "Someone", value },
           ]),
@@ -104,6 +115,35 @@ export function exportRoomJson(view: RoomView): string {
             { name: view.memberMap.get(pub)?.name ?? "Someone", text: tk.text, at: tk.t },
           ]),
         ),
+        ...(it.epRatings
+          ? {
+              episodes: Object.fromEntries(
+                Object.keys(it.epRatings)
+                  .sort(sortEpKeys)
+                  .map((ep) => [
+                    ep,
+                    {
+                      ratings: Object.fromEntries(
+                        Object.entries(it.epRatings![ep]).map(([pub, value]) => [
+                          pub,
+                          { name: view.memberMap.get(pub)?.name ?? "Someone", value },
+                        ]),
+                      ),
+                      ...(it.epTakes?.[ep]
+                        ? {
+                            takes: Object.fromEntries(
+                              Object.entries(it.epTakes[ep]).map(([pub, tk]) => [
+                                pub,
+                                { name: view.memberMap.get(pub)?.name ?? "Someone", text: tk.text, at: tk.t },
+                              ]),
+                            ),
+                          }
+                        : {}),
+                    },
+                  ]),
+              ),
+            }
+          : {}),
       })),
     ),
   };

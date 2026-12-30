@@ -516,7 +516,7 @@ function copyRegs(from: Rt, to: Rt, everything: boolean) {
     for (const p of Object.values(from.data.parts)) for (const [k, r] of Object.entries(p.regs)) putWinner(win, k, r.v, r.t, p.pub);
     for (const [k, r] of Object.entries(from.data.mine)) putWinner(win, k, r.v, r.t, me.pub);
     for (const [k, w] of win) {
-      if (w.by === me.pub || (k !== "meta" && "rnvm".includes(k[0]))) continue;
+      if (w.by === me.pub || (k !== "meta" && ("rnvm".includes(k[0]) || k.startsWith("er:") || k.startsWith("en:")))) continue;
       // Half a tick older than the original, so its author stays the author once they arrive.
       const reg = { v: w.v, t: w.t - 0.5 };
       if (winsRegister(reg, to.data.mine[k])) to.data.mine[k] = reg;
@@ -1447,19 +1447,50 @@ export function restoreSnapshot(tag: string, snap: RoomSnapshot): { restored: nu
       entries.push(["i:" + id, base], ["s:" + id, { st: item.status.st, at: item.status.at, q: item.status.st === "next" ? ++q : item.status.q }]);
       if (item.progress) entries.push(["p:" + id, item.progress]);
       if (item.tags.length) entries.push(["t:" + id, item.tags]);
-      if (item.ratings[me.pub] !== undefined) {
-        entries.push([`r:${id}:${me.pub}`, item.ratings[me.pub]]);
+      const directRating = item.directRatings ? item.directRatings[me.pub] : !item.epRatings ? item.ratings[me.pub] : undefined;
+      if (directRating !== undefined) {
+        entries.push([`r:${id}:${me.pub}`, directRating]);
         ratings++;
       }
       if (item.takes[me.pub]?.text) entries.push([`n:${id}:${me.pub}`, item.takes[me.pub].text]);
+      if (item.epRatings) {
+        for (const [ep, byWho] of Object.entries(item.epRatings)) {
+          if (byWho[me.pub] !== undefined) {
+            entries.push([`er:${id}:${ep}:${me.pub}`, byWho[me.pub]]);
+            ratings++;
+          }
+        }
+      }
+      if (item.epTakes) {
+        for (const [ep, byWho] of Object.entries(item.epTakes)) {
+          if (byWho[me.pub]?.text) entries.push([`en:${id}:${ep}:${me.pub}`, byWho[me.pub].text]);
+        }
+      }
       restored++;
     } else {
-      if (item.ratings[me.pub] !== undefined && existing.ratings[me.pub] === undefined) {
-        entries.push([`r:${existing.id}:${me.pub}`, item.ratings[me.pub]]);
+      const directRating = item.directRatings ? item.directRatings[me.pub] : !item.epRatings ? item.ratings[me.pub] : undefined;
+      const existingDirect = existing.directRatings ? existing.directRatings[me.pub] : !existing.epRatings ? existing.ratings[me.pub] : undefined;
+      if (directRating !== undefined && existingDirect === undefined) {
+        entries.push([`r:${existing.id}:${me.pub}`, directRating]);
         ratings++;
       }
       if (item.takes[me.pub]?.text && !existing.takes[me.pub]?.text) {
         entries.push([`n:${existing.id}:${me.pub}`, item.takes[me.pub].text]);
+      }
+      if (item.epRatings) {
+        for (const [ep, byWho] of Object.entries(item.epRatings)) {
+          if (byWho[me.pub] !== undefined && existing.epRatings?.[ep]?.[me.pub] === undefined) {
+            entries.push([`er:${existing.id}:${ep}:${me.pub}`, byWho[me.pub]]);
+            ratings++;
+          }
+        }
+      }
+      if (item.epTakes) {
+        for (const [ep, byWho] of Object.entries(item.epTakes)) {
+          if (byWho[me.pub]?.text && !existing.epTakes?.[ep]?.[me.pub]?.text) {
+            entries.push([`en:${existing.id}:${ep}:${me.pub}`, byWho[me.pub].text]);
+          }
+        }
       }
     }
   }
@@ -1494,6 +1525,15 @@ export function importBackup(tag: string, preview: ImportPlan, personal?: Person
         ratings++;
       }
       if (mine.take) entries.push([`n:${id}:${me.pub}`, mine.take]);
+      if (mine.epRatings) {
+        for (const [ep, val] of Object.entries(mine.epRatings)) {
+          entries.push([`er:${id}:${ep}:${me.pub}`, val]);
+          ratings++;
+        }
+      }
+      if (mine.epTakes) {
+        for (const [ep, txt] of Object.entries(mine.epTakes)) entries.push([`en:${id}:${ep}:${me.pub}`, txt]);
+      }
     }
   }
   // Restore your missing own ratings/takes onto items already in the list without overwriting existing ones.
@@ -1501,11 +1541,25 @@ export function importBackup(tag: string, preview: ImportPlan, personal?: Person
     if (importedSourceIds.has(p.sourceId)) continue;
     const match = live.byId.get(p.sourceId) ?? live.items.find((it) => sameWork(it, p.fields));
     if (!match) continue;
-    if (p.rating !== undefined && match.ratings[me.pub] === undefined) {
+    const existingDirect = match.directRatings ? match.directRatings[me.pub] : !match.epRatings ? match.ratings[me.pub] : undefined;
+    if (p.rating !== undefined && existingDirect === undefined) {
       entries.push([`r:${match.id}:${me.pub}`, p.rating]);
       ratings++;
     }
     if (p.take && !match.takes[me.pub]?.text) entries.push([`n:${match.id}:${me.pub}`, p.take]);
+    if (p.epRatings) {
+      for (const [ep, val] of Object.entries(p.epRatings)) {
+        if (match.epRatings?.[ep]?.[me.pub] === undefined) {
+          entries.push([`er:${match.id}:${ep}:${me.pub}`, val]);
+          ratings++;
+        }
+      }
+    }
+    if (p.epTakes) {
+      for (const [ep, txt] of Object.entries(p.epTakes)) {
+        if (!match.epTakes?.[ep]?.[me.pub]?.text) entries.push([`en:${match.id}:${ep}:${me.pub}`, txt]);
+      }
+    }
   }
   for (const site of sites) entries.push(["l:s" + hex(randomBytes(8)), site]);
   if (entries.length) write(tag, entries);
@@ -1735,6 +1789,14 @@ export function rate(tag: string, id: string, v: number | null) {
 
 export function setTake(tag: string, id: string, text: string) {
   write(tag, [[`n:${id}:${myPub()}`, text]]);
+}
+
+export function rateEpisode(tag: string, id: string, epKey: string, v: number | null) {
+  write(tag, [[`er:${id}:${epKey}:${myPub()}`, v]]);
+}
+
+export function setEpisodeTake(tag: string, id: string, epKey: string, text: string) {
+  write(tag, [[`en:${id}:${epKey}:${myPub()}`, text]]);
 }
 
 export function setTags(tag: string, id: string, tags: string[]) {
