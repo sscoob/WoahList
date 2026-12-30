@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { ArrowRight, BarChart3, Clapperboard, Keyboard, KeyRound, Layers, Mic, MicOff, Moon, Phone, PhoneOff, Plus, ScreenShare, Search, Sparkles, Sun, UserPlus, X } from "lucide-preact";
+import { ArrowRight, BarChart3, Clapperboard, Keyboard, KeyRound, Layers, Mic, MicOff, Moon, Phone, PhoneOff, Plus, ScreenShare, Search, ShieldCheck, Sparkles, Sun, UserPlus, X } from "lucide-preact";
 import { app, channelFor, closeModal, openModal, TOGETHER, useApp, type Channel } from "../core/store";
 import { go, updateSettings } from "../core/engine";
 import { canTalk, joinVoice, leaveVoice, toggleMute } from "../core/voice";
@@ -196,6 +196,17 @@ export function JumpDialog() {
           sfx.tap();
           app.set({ peopleTab: "stats" });
           go(tag, "people");
+        },
+      },
+      {
+        key: "act:safety",
+        title: "Data safety & backups",
+        sub: "Check server sync, device vault, and restore removed items",
+        keys: "data safety security backup vault restore deleted sync export import",
+        icon: ShieldCheck,
+        run: () => {
+          sfx.open();
+          openModal({ type: "safety" });
         },
       },
       {

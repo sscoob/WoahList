@@ -27,6 +27,15 @@ const CASES = [
   ["dune", "dune", "movie"],
   ["the lord of the rings", "lord of the rings", "movie"],
   ["minecraft", "minecraft", "game"],
+  // User-friendly spelling, spacing, apostrophes, typos, year hints & shorthands (v1.7.0)
+  ["spiderman", "spider man", "movie"],
+  ["spider man", "spider man", "movie"],
+  ["spiderman no way home", "spider man no way home", "movie"],
+  ["ironman", "iron man", "movie"],
+  ["interstelar", "interstellar", "movie"],
+  ["schindlers list", "schindler", "movie"],
+  ["dune 2021", "dune", "movie"],
+  ["lotr", "lord of the rings", "movie"],
 ];
 
 const browser = await chromium.launch({ channel: "msedge", headless: true });

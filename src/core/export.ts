@@ -81,6 +81,7 @@ export function exportRoomJson(view: RoomView): string {
         ...(it.bucket ? { bucket: true } : {}),
         ...(it.bucket && it.bcat ? { bcat: it.bcat } : {}),
         ...(it.year !== undefined ? { year: it.year } : {}),
+        ...(it.mins !== undefined ? { mins: it.mins } : {}),
         ...(it.url ? { url: it.url } : {}),
         ...(it.poster ? { poster: it.poster } : {}),
         ...(it.sub ? { sub: it.sub } : {}),
@@ -107,4 +108,21 @@ export function exportRoomJson(view: RoomView): string {
     ),
   };
   return JSON.stringify(payload, null, 2);
+}
+
+/** One JSON bundle containing every list on this device. Individual lists follow the same v1 schema. */
+export function exportAllRoomsJson(rooms: { tag: string; view: RoomView }[]): string {
+  return JSON.stringify(
+    {
+      version: 1,
+      bundle: "all-lists",
+      exportedAt: new Date().toISOString(),
+      lists: rooms.map(({ tag, view }) => ({
+        tag,
+        ...JSON.parse(exportRoomJson(view)),
+      })),
+    },
+    null,
+    2,
+  );
 }

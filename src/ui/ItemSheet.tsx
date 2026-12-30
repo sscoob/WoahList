@@ -2,9 +2,10 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ArrowDown, ArrowUp, ArrowUpToLine, Check, ChevronLeft, ChevronRight, Clock, Copy, ExternalLink, Eye, EyeOff, FolderInput, MapPin, Pencil, Play, Trash, X } from "lucide-preact";
 import { channelFor, closeModal, openModal, toast, useApp } from "../core/store";
 import { copyItemToRoom, editItem, go, moveInNext, moveToTop, rate, removeItem, restoreItem, setProgress, setTags, setTake, setWatching, startParty, updateSettings } from "../core/engine";
-import { BUCKET_CATS, BUCKET_CAT_LABEL, CATS, CAT_LABEL, MAX_TAGS, STATUSES, SHELF_LABEL, SHELF_STATUS_INFO, shelfOf, bumpProgress, catOf, colorOf, isReading, normalizeTags, ratingLabel, splitCat, type BucketCat, type Cat, type Fmt, type Kind, type ProgressVal, type Status } from "../core/model";
+import { BUCKET_CATS, BUCKET_CAT_LABEL, CATS, CAT_LABEL, MAX_TAGS, STATUSES, SHELF_LABEL, SHELF_STATUS_INFO, isMovieItem, shelfOf, bumpProgress, catOf, colorOf, isReading, normalizeTags, ratingLabel, splitCat, type BucketCat, type Cat, type Fmt, type Kind, type ProgressVal, type Status } from "../core/model";
 import { neighborIds } from "../core/board";
 import { safeUrl, shelfItems } from "../core/crdt";
+import { fetchRuntimeByKey, formatHours, movieMinutes, runtimeKey } from "../core/runtime";
 import { prettyHost, siteSearchUrl } from "../core/search";
 import { sfx } from "../core/sfx";
 import { Avatar, BucketIcon, copyText, favicon, Poster, RatingChip, KindIcon, cx, navigateChoices, timeAgo, tip, useActiveRect } from "./common";
@@ -76,6 +77,7 @@ export function ItemSheet({ id, ids }: { id: string; ids?: string[] }) {
   const [partyOpen, setPartyOpen] = useState(false);
   const [copyOpen, setCopyOpen] = useState(false);
   const [revealed, setRevealed] = useState(false);
+  const [rtRev, setRtRev] = useState(0);
   const [copiedTitle, setCopiedTitle] = useState(false);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const segRef = useRef<HTMLDivElement>(null);
@@ -92,6 +94,19 @@ export function ItemSheet({ id, ids }: { id: string; ids?: string[] }) {
   );
 
   useEffect(() => () => clearTimeout(copyTimer.current), []);
+
+  useEffect(() => {
+    if (!item || !isMovieItem(item) || item.mins !== undefined) return;
+    const key = runtimeKey(item);
+    if (!key) return;
+    let alive = true;
+    void fetchRuntimeByKey(key).then((m) => {
+      if (alive && m) setRtRev((n) => n + 1);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [item?.id, item?.mins, item?.src, item?.url]);
 
   // ArrowLeft / ArrowRight steps to prev/next title when not editing, typing, or using a slider/radiogroup.
   useEffect(() => {
@@ -133,6 +148,7 @@ export function ItemSheet({ id, ids }: { id: string; ids?: string[] }) {
   const progBy = item.progressBy ? view.memberMap.get(item.progressBy) : undefined;
   const sites = view.sites;
   const shelf = shelfOf(item);
+  const mins = useMemo(() => movieMinutes(item), [item, rtRev]);
   const cinema = shelf !== "bucket" && !!item.poster;
   const reading = shelf === "read";
   const isBucket = shelf === "bucket";
@@ -258,7 +274,7 @@ export function ItemSheet({ id, ids }: { id: string; ids?: string[] }) {
                 ) : (
                   <>
                     <KindIcon kind={catOf(item)} size={13} />
-                    {[CAT_LABEL[catOf(item)], item.year].filter(Boolean).join(" · ")}
+                    {[CAT_LABEL[catOf(item)], item.year, mins ? formatHours(mins) : undefined].filter(Boolean).join(" · ")}
                   </>
                 )}
               </div>
@@ -834,16 +850,18 @@ function BucketEditForm({
   );
 }
 
-type EditPatch = { title: string; url?: string; sub?: string; poster?: string; kind: Kind; fmt?: Fmt; year?: number };
+type EditPatch = { title: string; url?: string; sub?: string; poster?: string; kind: Kind; fmt?: Fmt; year?: number; mins?: number };
 
-function EditForm({ initial, onDone }: { initial: { title: string; url?: string; sub?: string; poster?: string; kind: Kind; fmt?: Fmt; year?: number }; onDone: (p: EditPatch | null) => void }) {
+function EditForm({ initial, onDone }: { initial: { title: string; url?: string; sub?: string; poster?: string; kind: Kind; fmt?: Fmt; year?: number; mins?: number }; onDone: (p: EditPatch | null) => void }) {
   const [title, setTitle] = useState(initial.title);
   const [year, setYear] = useState(initial.year ? String(initial.year) : "");
+  const [mins, setMins] = useState(initial.mins ? String(initial.mins) : "");
   const [sub, setSub] = useState(initial.sub ?? "");
   const [url, setUrl] = useState(initial.url ?? "");
   const [poster, setPoster] = useState(initial.poster ?? "");
   const [cat, setCat] = useState<Cat>(catOf(initial));
   const [err, setErr] = useState("");
+  const showRuntime = cat === "movie" || cat === "anime";
   const submit = (e: Event) => {
     e.preventDefault();
     if (!title.trim()) return setErr("Give it a title.");
@@ -854,6 +872,13 @@ function EditForm({ initial, onDone }: { initial: { title: string; url?: string;
       if (!Number.isInteger(n) || n < 1880 || n > 2100) return setErr("Year should be between 1880 and 2100.");
       parsedYear = n;
     }
+    const rawMins = showRuntime ? mins.trim() : "";
+    let parsedMins: number | undefined;
+    if (rawMins) {
+      const m = Number(rawMins);
+      if (!Number.isInteger(m) || m < 1 || m > 1440) return setErr("Runtime should be between 1 and 1440 minutes.");
+      parsedMins = m;
+    }
     const u = url.trim();
     const fixed = u ? safeUrl(/^https?:\/\//i.test(u) ? u : "https://" + u) : undefined;
     if (u && !fixed) return setErr("That link doesn't look right.");
@@ -861,11 +886,11 @@ function EditForm({ initial, onDone }: { initial: { title: string; url?: string;
     const fixedPoster = p ? safeUrl(p, true) : undefined;
     if (p && !fixedPoster) return setErr("Poster image link must start with https://");
     const { kind, fmt } = splitCat(cat);
-    onDone({ title: title.trim(), url: fixed, sub: sub.trim() || undefined, poster: fixedPoster, kind, fmt, year: parsedYear });
+    onDone({ title: title.trim(), url: fixed, sub: sub.trim() || undefined, poster: fixedPoster, kind, fmt, year: parsedYear, mins: parsedMins });
   };
   return (
     <form class="edit-form" onSubmit={submit}>
-      <div class="edit-row-title">
+      <div class={cx("edit-row-title", showRuntime && "has-runtime")}>
         <label class="field">
           <span>Title</span>
           <input value={title} maxLength={200} onInput={(e) => setTitle((e.target as HTMLInputElement).value)} autoFocus />
@@ -883,6 +908,21 @@ function EditForm({ initial, onDone }: { initial: { title: string; url?: string;
             }}
           />
         </label>
+        {showRuntime && (
+          <label class="field edit-mins">
+            <span>Minutes</span>
+            <input
+              value={mins}
+              inputMode="numeric"
+              maxLength={4}
+              placeholder="120"
+              onInput={(e) => {
+                setMins((e.target as HTMLInputElement).value.replace(/[^\d]/g, ""));
+                setErr("");
+              }}
+            />
+          </label>
+        )}
       </div>
       <label class="field">
         <span>Note or subtitle (optional)</span>

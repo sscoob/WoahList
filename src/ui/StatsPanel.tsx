@@ -5,6 +5,7 @@ import { go } from "../core/engine";
 import { catOf, colorOf, fmtRating } from "../core/model";
 import { sfx } from "../core/sfx";
 import { computeRoomStats, type MemberStat } from "../core/stats";
+import { computeWatchlistRuntime, formatHours } from "../core/runtime";
 import { app, channelFor, openModal, useApp } from "../core/store";
 import { RecapButton } from "./RecapButton";
 import { Avatar, BucketIcon, CountUp, Empty, Poster, KindIcon, RatingChip, cx } from "./common";
@@ -12,6 +13,7 @@ import { Avatar, BucketIcon, CountUp, Empty, Poster, KindIcon, RatingChip, cx } 
 export function StatsPanel({ tag, view }: { tag: string; view: RoomView }) {
   const myPub = useApp((s) => s.me?.pub);
   const stats = useMemo(() => computeRoomStats(view, myPub), [view, myPub]);
+  const watchRt = useMemo(() => computeWatchlistRuntime(view), [view.watchByStatus]);
 
   if (stats.totalRatings < 2) {
     return (
@@ -262,7 +264,10 @@ export function StatsPanel({ tag, view }: { tag: string; view: RoomView }) {
               >
                 <div class="shelf-prog-top">
                   <b>{s.label}</b>
-                  <span>{s.done} / {s.total} · {s.pct}%</span>
+                  <span>
+                    {s.done} / {s.total} · {s.pct}%
+                    {s.shelf === "watch" && watchRt.byStatus.done.mins > 0 ? ` · ${formatHours(watchRt.byStatus.done.mins)} watched` : ""}
+                  </span>
                 </div>
                 <div class="stats-bar">
                   <div class="stats-bar-fill" style={{ width: `${s.pct}%` }} />

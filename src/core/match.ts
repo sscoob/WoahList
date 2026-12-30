@@ -5,10 +5,14 @@ export const norm = (s: string) =>
   s
     .toLowerCase()
     .normalize("NFKD")
-    .replace(/[̀-ͯ]/g, "")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/['’`´]/g, "")
     .replace(/&/g, "and")
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
+
+/** Space-collapsed norm so "spiderman", "spider man", and "spider-man" compare equal. */
+export const compact = (s: string) => norm(s).replace(/ /g, "");
 
 /** norm + no leading article, so "The Batman" and "Batman" can match. */
 export const bare = (s: string) => s.replace(/^(the|a|an) /, "");
@@ -58,6 +62,16 @@ export function sameWork(a: Like, b: Like): boolean {
   if (!catsMatch(catOf(a), catOf(b))) return false;
   if (a.year && b.year && Math.abs(a.year - b.year) > 1) return false;
   const an = namesOf(a);
-  for (const n of namesOf(b)) if (an.has(n)) return true;
+  const bn = namesOf(b);
+  for (const n of bn) if (an.has(n)) return true;
+  const ac = new Set<string>();
+  for (const n of an) {
+    const c = n.replace(/ /g, "");
+    if (c.length >= 4) ac.add(c);
+  }
+  for (const n of bn) {
+    const c = n.replace(/ /g, "");
+    if (c.length >= 4 && ac.has(c)) return true;
+  }
   return false;
 }

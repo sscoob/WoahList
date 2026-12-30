@@ -13,16 +13,19 @@ export function Rail() {
   const active = useApp((s) => s.active);
   const relays = useApp((s) => s.relays);
   const online = useApp((s) => s.online);
+  const hasUnsynced = useApp((s) => Object.keys(s.unsynced).length > 0);
   const [drag, setDrag] = useState<string | null>(null);
   const [over, setOver] = useState<number | null>(null);
 
-  const status = !online || relays.connected === 0 ? "off" : relays.connected < 2 ? "weak" : "on";
+  const status = !online || relays.connected === 0 ? "off" : relays.connected < 2 || hasUnsynced ? "weak" : "on";
   const statusText =
     status === "off"
       ? online
-        ? "Connecting to sync servers…"
-        : "Offline. Changes sync when you're back."
-      : `Synced live · ${relays.connected} of ${relays.total} servers`;
+        ? "Connecting to sync servers… · Click for data safety"
+        : "Offline. Changes are safe on this device · Click for backups"
+      : hasUnsynced
+        ? `Saving to ${relays.connected} of ${relays.total} servers… · Click for data safety`
+        : `Synced live · ${relays.connected} of ${relays.total} servers · Click for data safety`;
 
   return (
     <div class="rail">
@@ -87,7 +90,17 @@ export function Rail() {
         </button>
       </div>
       <div class="rail-footer">
-        <span class={`net-dot net-dot--${status}`} tabIndex={0} {...tip(statusText, "right")} />
+        <button
+          type="button"
+          class="rail-sync"
+          {...tip(statusText, "right")}
+          onClick={() => {
+            sfx.open();
+            openModal({ type: "safety" });
+          }}
+        >
+          <span class={`net-dot net-dot--${status}`} />
+        </button>
       </div>
     </div>
   );

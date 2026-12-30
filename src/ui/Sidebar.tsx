@@ -19,6 +19,7 @@ import {
   ScreenShareOff,
   Search,
   Settings,
+  ShieldCheck,
   Sparkles,
   UserPlus,
   Users,
@@ -268,6 +269,7 @@ function ListMenu({ onClose }: { onClose: () => void }) {
   return (
     <div class="menu side-menu" ref={ref} role="menu">
       {item("Invite friends", UserPlus, () => openModal({ type: "invite" }))}
+      {item("Data safety & backups", ShieldCheck, () => openModal({ type: "safety" }))}
       {item("Reset invite link", RotateCcwKey, () => openModal({ type: "reset" }))}
       {item("Edit list", Pencil, () => openModal({ type: "list-settings" }))}
       <div class="menu-sep" />

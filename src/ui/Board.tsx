@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { ArrowUp, ArrowUpDown, BookOpen, Check, CheckSquare, ChevronDown, CircleCheck, CircleDashed, CirclePlay, Compass, Dices, ExternalLink, LayoutGrid, List, ListOrdered, MapPin, Plus, Sparkles, Trash, X } from "lucide-preact";
+import { ArrowUp, ArrowUpDown, BookOpen, Check, CheckSquare, ChevronDown, CircleCheck, CircleDashed, CirclePlay, Clock, Compass, Dices, ExternalLink, LayoutGrid, List, ListOrdered, LoaderCircle, MapPin, Plus, Sparkles, Trash, X } from "lucide-preact";
 import { app, channelFor, openModal, toast, useApp, type Channel } from "../core/store";
-import { batchRemoveItems, batchRestoreItems, batchSetStatus, getRoom, moveInNext, reorderNext, setProgress, setStatus, toggleVote, updateSettings } from "../core/engine";
-import { BUCKET_CATS, BUCKET_CAT_LABEL, CATS, CAT_LABEL, SHELF_LABEL, SHELF_STATUS_INFO, STATUSES, shelfOf, type BucketCat, type Shelf, bumpProgress, catOf, colorOf, type Cat, type Status } from "../core/model";
+import { batchRemoveItems, batchRestoreItems, batchSetStatus, getRoom, go, moveInNext, reorderNext, setProgress, setStatus, toggleVote, updateSettings } from "../core/engine";
+import { BUCKET_CATS, BUCKET_CAT_LABEL, CATS, CAT_LABEL, SHELF_LABEL, SHELF_STATUS_INFO, STATUSES, isMovieItem, shelfOf, type BucketCat, type Shelf, bumpProgress, catOf, colorOf, type Cat, type Status } from "../core/model";
 import { boardMatches, pickIndex } from "../core/board";
+import { computeWatchlistRuntime, formatDecimalHours, formatHours, hydrateMovieRuntimes, type RuntimeBucket } from "../core/runtime";
 import { shelfItems, type Item, type RoomView } from "../core/crdt";
 import { sfx } from "../core/sfx";
 import { cheer } from "../core/mascot";
@@ -266,6 +267,7 @@ export function Board({ tag, view, shelf, status, filter, clearFilter, onJump }:
     return (
       <>
         {bucketStats && bucketStats.total > 0 && <BucketMeter stats={bucketStats} />}
+        {shelf === "watch" && <WatchTimeBar tag={tag} view={view} status={status} />}
         <Empty title={info.label + " is empty"} text={info.empty} face={status === "done" ? "sleepy" : "curious"}>
           <button class="btn btn--primary" onClick={() => openModal({ type: "add" })}>
             <Plus size={18} /> {isBucket ? "Add a goal" : "Add something"}
@@ -313,6 +315,7 @@ export function Board({ tag, view, shelf, status, filter, clearFilter, onJump }:
     <>
       {bucketStats && bucketStats.total > 0 && <BucketMeter stats={bucketStats} />}
       {featured.length > 0 && <Billboard tag={tag} view={view} shelf={shelf} status={status} items={featured} />}
+      {shelf === "watch" && !selecting && <WatchTimeBar tag={tag} view={view} status={status} />}
       {status === "done" && shelf !== "read" && !filtered && !selecting && (
         <RecapButton view={view} onOpen={() => { sfx.open(); openModal({ type: "recap" }); }} />
       )}
@@ -604,6 +607,125 @@ function BucketMeter({ stats }: { stats: { total: number; done: number; pct: num
         <div class="bucket-meter-fill" style={{ width: `${stats.pct}%` }} />
       </div>
     </div>
+  );
+}
+
+function runtimeCountText(b: RuntimeBucket) {
+  if (b.total === 0) return "0 movies";
+  if (b.missing === 0) return `${b.total} ${b.total === 1 ? "movie" : "movies"}`;
+  return `${b.counted} of ${b.total} movies`;
+}
+
+function WatchTimeBar({ tag, view, status }: { tag: string; view: RoomView; status: Status }) {
+  const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [rev, setRev] = useState(0);
+
+  const watchMovies = useMemo(
+    () => [
+      ...view.watchByStatus[status],
+      ...STATUSES.filter((st) => st !== status).flatMap((st) => view.watchByStatus[st]),
+    ].filter(isMovieItem),
+    [view.watchByStatus.next, view.watchByStatus.watching, view.watchByStatus.backlog, view.watchByStatus.done, status],
+  );
+
+  useEffect(() => {
+    if (!watchMovies.length) return;
+    return hydrateMovieRuntimes(watchMovies, (busy) => {
+      setLoading(busy);
+      setRev((n) => n + 1);
+    });
+  }, [watchMovies]);
+
+  const rt = useMemo(() => computeWatchlistRuntime(view), [view.watchByStatus, rev]);
+  if (rt.all.total === 0) return null;
+
+  const cur = rt.byStatus[status];
+  const curLabel = SHELF_STATUS_INFO.watch[status].label;
+  const cells: { key: string; label: string; bucket: RuntimeBucket; st?: Status; tone?: "accent" | "total" }[] = [
+    { key: "next", label: "Next Up", bucket: rt.byStatus.next, st: "next" },
+    { key: "watching", label: "Watching", bucket: rt.byStatus.watching, st: "watching" },
+    { key: "backlog", label: "Not Watched", bucket: rt.byStatus.backlog, st: "backlog" },
+    { key: "done", label: "Finished", bucket: rt.byStatus.done, st: "done" },
+    { key: "unfin", label: "Not finished", bucket: rt.notFinished, tone: "accent" },
+    { key: "all", label: "All Watchlist", bucket: rt.all, tone: "total" },
+  ];
+
+  return (
+    <section class={cx("watch-time", open && "is-open")} aria-label="Movie watch time">
+      <button
+        type="button"
+        class="watch-time-bar"
+        aria-expanded={open}
+        onClick={() => {
+          sfx.tap();
+          setOpen((v) => !v);
+        }}
+      >
+        <span class="watch-time-main">
+          {loading ? <LoaderCircle size={14} class="spin watch-time-ico" /> : <Clock size={14} class="watch-time-ico" />}
+          <span class="watch-time-cur">
+            {curLabel}:{" "}
+            <b title={cur.mins ? `${formatDecimalHours(cur.mins)} (${cur.mins.toLocaleString()} min)` : undefined}>
+              {cur.counted > 0 ? formatHours(cur.mins) : loading && cur.total > 0 ? "Checking…" : "0m"}
+            </b>
+            <small> · {runtimeCountText(cur)}</small>
+          </span>
+        </span>
+        <span class="watch-time-pills">
+          <span class="watch-time-pill" title={`${formatDecimalHours(rt.notFinished.mins)} across Next Up, Watching & Not Watched`}>
+            Not finished <b>{formatHours(rt.notFinished.mins)}</b>
+          </span>
+          <span class="watch-time-pill" title={`${formatDecimalHours(rt.byStatus.done.mins)} finished`}>
+            Finished <b>{formatHours(rt.byStatus.done.mins)}</b>
+          </span>
+          <span class="watch-time-pill watch-time-pill--total" title={`${formatDecimalHours(rt.all.mins)} total`}>
+            Total <b>{formatHours(rt.all.mins)}</b>
+          </span>
+          <ChevronDown size={14} class="watch-time-chev" />
+        </span>
+      </button>
+      {open && (
+        <div class="watch-time-grid">
+          {cells.map((c) => {
+            const inner = (
+              <>
+                <span class="watch-time-lbl">{c.label}</span>
+                <b class="watch-time-val">{c.bucket.counted > 0 ? formatHours(c.bucket.mins) : "0m"}</b>
+                <small class="watch-time-sub">
+                  {runtimeCountText(c.bucket)}
+                  {c.bucket.mins > 0 ? ` · ${formatDecimalHours(c.bucket.mins)}` : ""}
+                </small>
+              </>
+            );
+            return c.st ? (
+              <button
+                key={c.key}
+                type="button"
+                class={cx("watch-time-cell is-link", c.st === status && "is-now")}
+                onClick={() => {
+                  if (c.st !== status) {
+                    sfx.tap();
+                    go(tag, c.st!);
+                  }
+                }}
+              >
+                {inner}
+              </button>
+            ) : (
+              <div key={c.key} class={cx("watch-time-cell", c.tone === "accent" && "is-accent", c.tone === "total" && "is-total")}>
+                {inner}
+              </div>
+            );
+          })}
+          {rt.all.missing > 0 && !loading && (
+            <p class="watch-time-note">
+              Only verified runtimes are counted. {rt.all.missing} {rt.all.missing === 1 ? "movie doesn't" : "movies don't"} have a runtime yet — open a movie and tap Edit to enter minutes.
+            </p>
+          )}
+        </div>
+      )}
+    </section>
   );
 }
 

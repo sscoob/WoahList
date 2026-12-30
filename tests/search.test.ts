@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   aniFmt,
   combine,
+  expandQuery,
+  extractYearHint,
   kitsuFmt,
   matchScore,
   parseKitsu,
@@ -193,5 +195,91 @@ describe("query helpers", () => {
     expect(siteSearchUrl("https://anilist.co", "Berserk", true).url).toBe("https://anilist.co/search/manga?search=Berserk");
     expect(siteSearchUrl("https://anilist.co", "Frieren").url).toBe("https://anilist.co/search/anime?search=Frieren");
     expect(siteSearchUrl("https://www.webtoons.com", "Tower of God").direct).toBe(true);
+  });
+});
+
+describe("user-friendly search optimization", () => {
+  it("matches hyphenated and spaced titles even when typed as one word ('spiderman', 'ironman', 'starwars')", () => {
+    expect(matchScore(["Spider-Man"], "spiderman")).toBeGreaterThanOrEqual(90);
+    expect(matchScore(["Spider-Man: No Way Home"], "spiderman")).toBeGreaterThanOrEqual(55);
+    expect(matchScore(["Spider-Man: No Way Home"], "spiderman no way home")).toBeGreaterThanOrEqual(90);
+    expect(matchScore(["The Amazing Spider-Man"], "spiderman")).toBeGreaterThanOrEqual(45);
+    expect(matchScore(["Spider-Man: Into the Spider-Verse"], "spiderverse")).toBeGreaterThanOrEqual(45);
+    expect(matchScore(["Iron Man"], "ironman")).toBeGreaterThanOrEqual(90);
+    expect(matchScore(["X-Men"], "xmen")).toBeGreaterThanOrEqual(90);
+    expect(matchScore(["Star Wars: Episode IV"], "starwars")).toBeGreaterThanOrEqual(55);
+  });
+
+  it("never drops real Spider-Man movies when an obscure literal 'Spiderman' title also matches", () => {
+    const metas = [
+      { id: "tt0145487", name: "Spider-Man", releaseInfo: "2002", poster: "https://images.metahub.space/p1.jpg" },
+      { id: "tt10872600", name: "Spider-Man: No Way Home", releaseInfo: "2021", poster: "https://images.metahub.space/p2.jpg" },
+      { id: "tt0316654", name: "Spider-Man 2", releaseInfo: "2004", poster: "https://images.metahub.space/p3.jpg" },
+      { id: "tt9999998", name: "Italian Spiderman", releaseInfo: "2007" },
+      { id: "tt9999999", name: "Discount Spiderman 2", releaseInfo: "2018" },
+    ];
+    const allSpidey = combine([parseCinemeta({ metas }, "movie", "spiderman")]);
+    expect(allSpidey[0].title).toBe("Spider-Man");
+    expect(allSpidey.map((r) => r.title)).toContain("Spider-Man: No Way Home");
+    expect(allSpidey.map((r) => r.title)).toContain("Spider-Man 2");
+
+    const spidey2 = combine([parseCinemeta({ metas }, "movie", "spiderman 2")]);
+    expect(spidey2[0].title).toBe("Spider-Man 2");
+  });
+
+  it("handles apostrophes, numerals, leetspeak, stopwords, typos, trailing years, and shorthands", () => {
+    expect(matchScore(["Schindler's List"], "schindlers list")).toBe(100);
+    expect(matchScore(["Ocean's Eleven"], "oceans 11")).toBeGreaterThanOrEqual(90);
+    expect(matchScore(["Seven"], "se7en")).toBeGreaterThanOrEqual(90);
+    expect(matchScore(["The Lord of the Rings: The Fellowship of the Ring"], "lord of rings")).toBeGreaterThanOrEqual(40);
+    expect(matchScore(["Interstellar"], "interstelar")).toBeGreaterThanOrEqual(34);
+    expect(matchScore(["Harry Potter and the Sorcerer's Stone"], "harry poter")).toBeGreaterThanOrEqual(34);
+    // Year boost ranks Dune (2021) cleanly above Dune (1984)
+    const dunes = parseCinemeta(
+      {
+        metas: [
+          { id: "tt0087182", name: "Dune", releaseInfo: "1984" },
+          { id: "tt1160419", name: "Dune", releaseInfo: "2021" },
+        ],
+      },
+      "movie",
+      "dune 2021",
+    );
+    expect(combine([dunes])[0].year).toBe(2021);
+    expect(extractYearHint("dune 2021")).toEqual({ base: "dune", year: 2021 });
+    expect(expandQuery("lotr")).toBe("the lord of the rings");
+    expect(expandQuery("jjk")).toBe("jujutsu kaisen");
+    expect(expandQuery("inception")).toBe("inception");
+  });
+
+  it("drops Cinemeta red-carpet/rifftrax noise and captures AniList movie duration", () => {
+    const cm = parseCinemeta(
+      {
+        metas: [
+          { id: "tt4154796", name: "Avengers: Endgame", releaseInfo: "2019" },
+          { id: "tt9000001", name: "Rifftrax: Avengers: Endgame", releaseInfo: "2020" },
+          { id: "tt9000002", name: "Avengers: Endgame Red Carpet Premiere", releaseInfo: "2019" },
+        ],
+      },
+      "movie",
+      "avengers endgame",
+    );
+    expect(cm.map((r) => r.title)).toEqual(["Avengers: Endgame"]);
+
+    const ani = parseAnilist(
+      {
+        data: {
+          a: {
+            media: [
+              { id: 199, title: { english: "Spirited Away" }, format: "MOVIE", seasonYear: 2001, duration: 125 },
+              { id: 200, title: { english: "Frieren" }, format: "TV", seasonYear: 2023, episodes: 28, duration: 24 },
+            ],
+          },
+        },
+      },
+      "spirited away",
+    );
+    expect(ani[0].mins).toBe(125);
+    expect(ani[1].mins).toBeUndefined();
   });
 });

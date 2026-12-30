@@ -27,6 +27,8 @@ const ID = "[a-z0-9]{4,24}";
 const PUB = "[0-9a-f]{64}";
 const KEY_RE = new RegExp(`^(?:meta|turn|[isdlpt]:${ID}|[rnv]:${ID}:${PUB}|m:${PUB})$`);
 const MAX_T = 1e13;
+/** Rejects wildly future clocks (>7 days ahead) so a hostile or broken clock can never freeze writes. */
+const FUTURE_DRIFT_MS = 7 * 86400_000;
 
 const str = (v: unknown, max: number, min = 0): string | undefined => {
   if (typeof v !== "string") return undefined;
@@ -71,6 +73,8 @@ export function cleanItemFields(v: unknown): ItemFields | undefined {
   }
   const year = int(o.year, 1800, 2300);
   if (year) item.year = year;
+  const mins = int(o.mins, 1, 1440);
+  if (mins && !item.bucket) item.mins = mins;
   const poster = safeUrl(o.poster, true);
   if (poster) item.poster = poster;
   const url = safeUrl(o.url);
@@ -171,7 +175,7 @@ export function cleanValue(key: string, v: unknown): unknown {
 }
 
 /** Keeps only valid registers that `author` is allowed to write. */
-export function sanitizeRegs(raw: unknown, author: string, limit = 20000): Regs {
+export function sanitizeRegs(raw: unknown, author: string, limit = 20000, maxT = Math.min(MAX_T, Date.now() + FUTURE_DRIFT_MS)): Regs {
   const out: Regs = {};
   const o = obj(raw);
   if (!o) return out;
@@ -183,7 +187,7 @@ export function sanitizeRegs(raw: unknown, author: string, limit = 20000): Regs 
     if (key.startsWith("m:") && key.slice(2) !== author) continue;
     const r = obj(reg);
     const t = num(r?.t);
-    if (!r || t === undefined || t <= 0 || t > MAX_T) continue;
+    if (!r || t === undefined || t <= 0 || t > maxT) continue;
     const v = cleanValue(key, r.v);
     if (v === undefined) continue;
     out[key] = { v, t };
@@ -272,9 +276,18 @@ export interface Act {
   progress?: ProgressVal;
 }
 
+export interface RemovedItem {
+  id: string;
+  title: string;
+  by: string;
+  at: number;
+  shelf: Shelf;
+}
+
 export interface RoomView {
   meta: Meta | null;
   items: Item[];
+  removed: RemovedItem[];
   byId: Map<string, Item>;
   byStatus: Record<Status, Item[]>;
   watchByStatus: Record<Status, Item[]>;
@@ -370,10 +383,16 @@ export function deriveView(win: Map<string, Winner>, prev?: RoomView): RoomView 
   }
 
   let items: Item[] = [];
+  const removedList: RemovedItem[] = [];
   const byId = new Map<string, Item>();
   const byStatus: Record<Status, Item[]> = { next: [], watching: [], backlog: [], done: [] };
   for (const [id, w] of bases) {
-    if (removed.get(id)?.v === true) continue;
+    const rem = removed.get(id);
+    if (rem?.v === true) {
+      const base = w.v as ItemBase;
+      removedList.push({ id, title: base.title, by: rem.by, at: rem.t, shelf: shelfOf(base) });
+      continue;
+    }
     const base = w.v as ItemBase;
     const sw = statuses.get(id);
     const status = (sw?.v as StatusVal | undefined) ?? { st: "backlog", at: base.at, q: base.at };
@@ -413,6 +432,7 @@ export function deriveView(win: Map<string, Winner>, prev?: RoomView): RoomView 
   }
   sites.sort((a, b) => a.t - b.t || a.id.localeCompare(b.id));
   members.sort((a, b) => a.name.localeCompare(b.name));
+  removedList.sort((a, b) => b.at - a.at || a.id.localeCompare(b.id));
   const sameMembers = !!prev && same(prev.members, members);
   if (prev) {
     items = keep(prev.items, items);
@@ -477,6 +497,7 @@ export function deriveView(win: Map<string, Winner>, prev?: RoomView): RoomView 
   return {
     meta: (meta?.v as Meta | undefined) ?? null,
     items,
+    removed: prev && same(prev.removed, removedList) ? prev.removed : removedList,
     byId,
     byStatus,
     watchByStatus,

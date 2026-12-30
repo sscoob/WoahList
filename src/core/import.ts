@@ -1,5 +1,5 @@
-import { cleanItemFields, cleanProgress, cleanSite, type ItemFields, type RoomView } from "./crdt";
-import { catOf, normalizeTags, STATUSES, type Cat, type ProgressVal, type Site, type Status } from "./model";
+import { cleanItemFields, cleanProgress, cleanSite, cleanValue, type ItemFields, type RoomView } from "./crdt";
+import { catOf, normalizeTags, RATING_MAX, RATING_MIN, STATUSES, type Cat, type ProgressVal, type Site, type Status } from "./model";
 import { catsMatch, norm } from "./match";
 
 interface BackupItem extends ItemFields {
@@ -82,4 +82,63 @@ export function planImport(text: string, view: RoomView): ImportPlan {
     };
   });
   return missingFrom(view, { total: items.length, items, sites });
+}
+
+export interface PersonalEntry {
+  sourceId: string;
+  fields: ItemFields;
+  rating?: number;
+  take?: string;
+}
+
+/**
+ * Extracts only the current user's own ratings and hot takes from a v1 JSON backup.
+ * Matches by exact pubkey first; if none exist (e.g. a brand-new profile), falls back to exact name match.
+ * Never writes ratings for anyone else.
+ */
+export function extractPersonalBackup(text: string, me: { pub: string; name?: string }): PersonalEntry[] {
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return [];
+  }
+  if (!data || typeof data !== "object" || (data as { version?: unknown }).version !== 1 || !Array.isArray((data as { items?: unknown }).items)) {
+    return [];
+  }
+  const items = (data as { items: unknown[] }).items;
+  const pickFor = (map: Record<string, unknown> | null | undefined, byName: boolean): unknown => {
+    if (!map || typeof map !== "object" || Array.isArray(map)) return undefined;
+    if (!byName) return map[me.pub];
+    const target = me.name?.trim().toLowerCase();
+    if (!target) return undefined;
+    for (const val of Object.values(map)) {
+      if (val && typeof val === "object" && typeof (val as { name?: unknown }).name === "string" && (val as { name: string }).name.trim().toLowerCase() === target) {
+        return val;
+      }
+    }
+    return undefined;
+  };
+  const hasOwnPub = items.some((entry) => {
+    if (!entry || typeof entry !== "object") return false;
+    const e = entry as { ratings?: Record<string, unknown>; takes?: Record<string, unknown> };
+    return (!!e.ratings && me.pub in e.ratings) || (!!e.takes && me.pub in e.takes);
+  });
+  const byName = !hasOwnPub;
+  const out: PersonalEntry[] = [];
+  for (const raw of items) {
+    if (!raw || typeof raw !== "object") continue;
+    const e = raw as Record<string, unknown>;
+    const fields = cleanItemFields(e);
+    if (!fields || typeof e.id !== "string" || !/^[a-z0-9]{4,24}$/.test(e.id)) continue;
+    const rObj = pickFor(e.ratings as Record<string, unknown> | undefined, byName) as { value?: unknown } | undefined;
+    const tObj = pickFor(e.takes as Record<string, unknown> | undefined, byName) as { text?: unknown } | undefined;
+    const rVal = typeof rObj?.value === "number" && Number.isInteger(rObj.value) && rObj.value >= RATING_MIN && rObj.value <= RATING_MAX ? rObj.value : undefined;
+    const tVal = typeof tObj?.text === "string" ? (cleanValue(`n:${e.id}:${me.pub}`, tObj.text) as string | undefined) : undefined;
+    const take = tVal || undefined;
+    if (rVal !== undefined || take) {
+      out.push({ sourceId: e.id, fields, ...(rVal !== undefined ? { rating: rVal } : {}), ...(take ? { take } : {}) });
+    }
+  }
+  return out;
 }

@@ -6,8 +6,9 @@
 import { hash36 } from "./crypto";
 import { CAT_LABEL, catOf, type Cat, type Fmt, type Kind } from "./model";
 import { safeUrl } from "./crdt";
-import { bare, catsMatch, isLink, namesOf, norm, prettyHost, sameWork } from "./match";
-export { catsMatch, isLink, norm, prettyHost, sameWork };
+import { bare, catsMatch, compact, isLink, namesOf, norm, prettyHost, sameWork } from "./match";
+import { parseRuntimeMinutes } from "./runtime";
+export { catsMatch, compact, isLink, norm, prettyHost, sameWork };
 
 export interface Result {
   id: string;
@@ -16,6 +17,8 @@ export interface Result {
   kind: Kind;
   fmt?: Fmt;
   year?: number;
+  /** Exact runtime in integer minutes when the source provides it (e.g. AniList movie duration). */
+  mins?: number;
   poster?: string;
   url?: string;
   /** Details only (network, chapters, author…). The UI puts the type in front. */
@@ -66,25 +69,174 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 const join = (parts: (string | number | null | undefined | false)[]) => parts.filter((p) => p || p === 0).join(" · ");
 
-/** How well any of the names matches the query (0..100). */
-export function matchScore(names: string[], q: string): number {
+const NUM_EQUIV: Record<string, string> = {
+  one: "1",
+  two: "2",
+  ii: "2",
+  three: "3",
+  iii: "3",
+  four: "4",
+  iv: "4",
+  five: "5",
+  six: "6",
+  vi: "6",
+  seven: "7",
+  vii: "7",
+  se7en: "7",
+  eight: "8",
+  viii: "8",
+  nine: "9",
+  ix: "9",
+  ten: "10",
+  eleven: "11",
+  twelve: "12",
+  thirteen: "13",
+};
+const STOP_WORDS = new Set(["the", "a", "an", "of", "and", "to", "in", "on", "for"]);
+
+const QUERY_ALIASES: Record<string, string> = {
+  lotr: "the lord of the rings",
+  fotr: "lord of the rings fellowship of the ring",
+  rotk: "lord of the rings return of the king",
+  aot: "attack on titan",
+  jjk: "jujutsu kaisen",
+  hxh: "hunter x hunter",
+  fmab: "fullmetal alchemist brotherhood",
+  atla: "avatar the last airbender",
+  potc: "pirates of the caribbean",
+  mha: "my hero academia",
+  bnha: "my hero academia",
+  csm: "chainsaw man",
+  ttgl: "gurren lagann",
+};
+
+/** Expands unambiguous franchise shorthands (e.g. "lotr" -> "the lord of the rings"). */
+export function expandQuery(q: string): string {
+  const n = norm(q);
+  return QUERY_ALIASES[n] ?? q.trim();
+}
+
+/** Splits an optional trailing 4-digit year ("dune 2021" -> { base: "dune", year: 2021 }). */
+export function extractYearHint(q: string): { base: string; year?: number } {
+  const m = q.trim().match(/^(.+?)\s+((?:19|20)\d{2})$/);
+  if (!m) return { base: q.trim() };
+  const base = m[1].trim();
+  const year = Number(m[2]);
+  return base.length >= 2 && year >= 1900 && year <= 2035 ? { base, year } : { base: q.trim() };
+}
+
+function canonWords(n: string): string[] {
+  return n.split(" ").filter(Boolean).map((w) => NUM_EQUIV[w] ?? w);
+}
+
+/** Fast bounded Levenshtein distance (returns max + 1 early when exceeded). */
+function editDist(a: string, b: string, max: number): number {
+  const al = a.length;
+  const bl = b.length;
+  if (Math.abs(al - bl) > max) return max + 1;
+  if (a === b) return 0;
+  let prev = Array.from({ length: bl + 1 }, (_, i) => i);
+  for (let i = 1; i <= al; i++) {
+    const cur = [i];
+    let rowMin = i;
+    for (let j = 1; j <= bl; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      const v = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost);
+      cur.push(v);
+      if (v < rowMin) rowMin = v;
+    }
+    if (rowMin > max) return max + 1;
+    prev = cur;
+  }
+  return prev[bl];
+}
+
+function wordFuzzyDist(qw: string, tw: string): number {
+  if (qw === tw) return 0;
+  const len = Math.min(qw.length, tw.length);
+  if (len < 4) return 99;
+  // Short words (4-6 chars) must share their first letter so "tower" never matches "power".
+  if (len <= 6) {
+    if (qw[0] !== tw[0]) return 99;
+    return editDist(qw, tw, 1);
+  }
+  return editDist(qw, tw, 2);
+}
+
+function scoreOnce(names: string[], q: string): number {
   const nq = norm(q);
   if (!nq) return 0;
   const bq = bare(nq);
-  const words = nq.split(" ");
+  const cq = nq.replace(/ /g, "");
+  const cbq = bq.replace(/ /g, "");
+  const qCanon = canonWords(nq);
+  const qCanonStr = qCanon.join(" ");
+  const qSig = qCanon.filter((w) => !STOP_WORDS.has(w));
+  const qWords = qSig.length ? qSig : qCanon;
   let best = 0;
+
   for (const [i, raw] of names.entries()) {
     const n = norm(raw);
     if (!n) continue;
+    const bn = bare(n);
+    const cn = n.replace(/ /g, "");
+    const cbn = bn.replace(/ /g, "");
+    const primary = i === 0;
+    const tCanon = canonWords(n);
+    const tCanonStr = tCanon.join(" ");
+
     // The main title counts more than an alternate name ("Parasyte" also goes by "Parasite").
-    if (n === nq) best = Math.max(best, i === 0 ? 100 : 88);
-    else if (bare(n) === bq) best = Math.max(best, i === 0 ? 92 : 86);
-    else if (n.startsWith(nq + " ") || bare(n).startsWith(bq + " ")) best = Math.max(best, 50);
-    else if (n.startsWith(nq)) best = Math.max(best, 40);
+    if (n === nq) best = Math.max(best, primary ? 100 : 88);
+    else if (cn === cq) best = Math.max(best, primary ? 96 : 86);
+    else if (bn === bq || cbn === cbq) best = Math.max(best, primary ? 92 : 86);
+    else if (tCanonStr === qCanonStr || bare(tCanonStr) === bare(qCanonStr)) best = Math.max(best, primary ? 92 : 84);
+    else if (n.startsWith(nq + " ") || bn.startsWith(bq + " ")) best = Math.max(best, primary ? 64 : 56);
+    else if (cq.length >= 4 && (cn.startsWith(cq) || cbn.startsWith(cbq))) best = Math.max(best, primary ? 62 : 54);
+    else if (n.startsWith(nq)) best = Math.max(best, primary ? 46 : 40);
+    else if (cq.length >= 5 && cn.includes(cq)) best = Math.max(best, primary ? 48 : 42);
     else {
-      const have = new Set(n.split(" "));
-      if (words.every((w) => have.has(w))) best = Math.max(best, 34);
-      else if (n.includes(nq)) best = Math.max(best, 20);
+      const have = new Set(tCanon);
+      if (qWords.every((w) => have.has(w))) {
+        best = Math.max(best, primary ? 44 : 38);
+      } else {
+        // Typo-tolerant word match ("harry poter" -> "Harry Potter", "interstelar" -> "Interstellar").
+        let distSum = 0;
+        let allFuzzy = true;
+        for (const qw of qWords) {
+          if (have.has(qw)) continue;
+          let minD = 99;
+          for (const tw of tCanon) {
+            const d = wordFuzzyDist(qw, tw);
+            if (d < minD) minD = d;
+            if (minD === 1) break;
+          }
+          if (minD > 2) {
+            allFuzzy = false;
+            break;
+          }
+          distSum += minD;
+        }
+        if (allFuzzy && distSum > 0) {
+          best = Math.max(best, Math.max(32, (primary ? 42 : 36) - distSum * 2));
+        } else if (n.includes(nq)) {
+          best = Math.max(best, 22);
+        }
+      }
+    }
+  }
+  return best;
+}
+
+/** How well any of the names matches the query (0..100), tolerant of hyphens, spacing, apostrophes, numerals, and typos. */
+export function matchScore(names: string[], q: string, year?: number): number {
+  let best = scoreOnce(names, q);
+  const hint = extractYearHint(q);
+  if (hint.year) {
+    const baseScore = scoreOnce(names, hint.base);
+    if (baseScore > 0) {
+      // Only award the year-stripped full match if it isn't already a literal year title like "Blade Runner 2049".
+      const adjusted = year === hint.year ? Math.min(100, baseScore) : Math.max(0, baseScore - 10);
+      best = Math.max(best, adjusted);
     }
   }
   return best;
@@ -96,9 +248,11 @@ const popBonus = (pop: number | undefined, unit: number, max = 14) => (pop && po
 /** Source weights: screen sources first (this is a watchlist), then reading, Wikipedia last. */
 const BIAS = { imdbMovie: 14, imdbShow: 12, tvmaze: 10, anime: 12, read: 10, kitsu: 8, ol: 2, wiki: -20, wikiOnly: 10 };
 
-function make(r: Omit<Result, "id" | "score">, rank: number, q: string, bias: number, pop = 0, otherMatch = 0): Result {
-  const match = Math.max(otherMatch, matchScore([r.title, ...(r.alt ?? [])], q));
-  let score = match + bias - rank * 4 + pop;
+function make(r: Omit<Result, "id" | "score">, rank: number, q: string, bias: number, pop = 0, otherMatch = 0, rankStep = 4): Result {
+  const match = Math.max(otherMatch, matchScore([r.title, ...(r.alt ?? [])], q, r.year));
+  const hint = extractYearHint(q);
+  const yearBoost = hint.year && r.year === hint.year ? 18 : 0;
+  let score = match + bias - rank * rankStep + pop + yearBoost;
   if (r.poster) score += 4;
   if (r.year) score += 1;
   return { ...r, id: idFor(r.src), score, match };
@@ -114,24 +268,32 @@ interface CineMeta {
   poster?: string;
 }
 
+const CINE_NOISE_RE = /\b(red carpet|rifftrax|watchalong)\b/i;
+
 export function parseCinemeta(data: unknown, type: "movie" | "series", q: string): Result[] {
   const metas = ((data as { metas?: CineMeta[] })?.metas ?? []).filter((m) => m && typeof m.name === "string" && m.name.trim());
+  const nowYear = new Date().getFullYear();
+  const queryWantsNoise = CINE_NOISE_RE.test(q);
   const out: Result[] = [];
-  for (const m of metas.slice(0, 10)) {
+  for (const m of metas.slice(0, 16)) {
     const imdb = /^tt\d{5,10}$/.test(m.imdb_id ?? m.id ?? "") ? (m.imdb_id ?? m.id)! : undefined;
     const ref = imdb ?? m.id;
     if (!ref) continue;
+    const name = m.name!.trim();
+    if (!queryWantsNoise && CINE_NOISE_RE.test(name)) continue;
     const kind: Kind = type === "movie" ? "movie" : "show";
     const ran = String(m.releaseInfo ?? "").trim();
+    const yr = yearOf(ran);
     // No year = unreleased or very obscure, and it looks like a duplicate next to the real one.
-    if (!yearOf(ran)) continue;
+    if (!yr) continue;
+    const futurePenalty = yr > nowYear ? -8 : 0;
     out.push(
       make(
         {
           src: `imdb:${ref}`,
-          title: m.name!.trim(),
+          title: name,
           kind,
-          year: yearOf(ran),
+          year: yr,
           poster: clean(m.poster),
           url: imdb ? `https://www.imdb.com/title/${imdb}/` : undefined,
           sub: kind === "show" && ran && /[-–]/.test(ran) ? ran.replace(/-/g, "–") : undefined,
@@ -141,8 +303,10 @@ export function parseCinemeta(data: unknown, type: "movie" | "series", q: string
         out.length,
         q,
         kind === "movie" ? BIAS.imdbMovie : BIAS.imdbShow,
-        // Cinemeta lists the most popular match first.
-        Math.max(0, 6 - out.length * 2),
+        // Cinemeta lists the most popular match first. Keep rank decay gentle so franchise sequels stay high.
+        Math.max(0, 12 - out.length * 1.2) + futurePenalty,
+        0,
+        2,
       ),
     );
   }
@@ -210,6 +374,7 @@ interface AniMedia {
   format?: string | null;
   status?: string | null;
   episodes?: number | null;
+  duration?: number | null;
   chapters?: number | null;
   volumes?: number | null;
   countryOfOrigin?: string | null;
@@ -241,6 +406,7 @@ export function parseAnilist(data: unknown, q: string): Result[] {
     const title = m?.title && aniNames(m)[0];
     if (!m?.id || !title) return;
     const fmt = m.format === "MOVIE" ? "Movie" : m.format === "TV" ? "Series" : m.format ? cap(m.format.replace(/_/g, " ").toLowerCase()) : undefined;
+    const mins = m.format === "MOVIE" ? parseRuntimeMinutes(m.duration) : undefined;
     out.push(
       make(
         {
@@ -248,6 +414,7 @@ export function parseAnilist(data: unknown, q: string): Result[] {
           title,
           kind: "anime",
           year: m.seasonYear ?? m.startDate?.year ?? undefined,
+          ...(mins ? { mins } : {}),
           poster: clean(m.coverImage?.large),
           url: `https://anilist.co/anime/${m.id}`,
           sub: join([fmt, m.episodes ? `${m.episodes} eps` : m.status ? ANI_STATUS[m.status] : null, m.title.english && m.title.romaji !== m.title.english ? m.title.romaji : null]),
@@ -315,7 +482,7 @@ const wait = (ms: number, signal: AbortSignal) =>
 async function anilist(q: string, signal: AbortSignal, onPartial: () => void): Promise<Result[]> {
   const query =
     "query($s:String){" +
-    `a:Page(perPage:6){media(search:$s,type:ANIME,isAdult:false,sort:SEARCH_MATCH){${ANI_FIELDS} seasonYear episodes}}` +
+    `a:Page(perPage:6){media(search:$s,type:ANIME,isAdult:false,sort:SEARCH_MATCH){${ANI_FIELDS} seasonYear episodes duration}}` +
     `m:Page(perPage:12){media(search:$s,type:MANGA,isAdult:false,sort:SEARCH_MATCH){${ANI_FIELDS} chapters volumes}}` +
     "}";
   const init = {
@@ -595,12 +762,14 @@ export function parseWiki(data: unknown, q: string): Result[] {
   return out;
 }
 
-async function wikipedia(q: string, signal: AbortSignal): Promise<Result[]> {
+async function wikipedia(q: string, signal: AbortSignal): Promise<{ results: Result[]; suggestion?: string }> {
   const url =
-    "https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrlimit=14&prop=pageimages%7Cdescription" +
+    "https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrlimit=14&gsrinfo=suggestion&prop=pageimages%7Cdescription" +
     "&piprop=thumbnail&pithumbsize=342&pilicense=any&format=json&formatversion=2&origin=*&gsrsearch=" +
     encodeURIComponent(q);
-  return parseWiki(await getJson(url, signal), q);
+  const data = await getJson<{ query?: { searchinfo?: { suggestion?: string } } }>(url, signal);
+  const suggestion = typeof data?.query?.searchinfo?.suggestion === "string" ? data.query.searchinfo.suggestion.trim() || undefined : undefined;
+  return { results: parseWiki(data, q), suggestion };
 }
 
 // ---------- links ----------
@@ -712,9 +881,9 @@ export function combine(lists: Result[][]): Result[] {
     // Merge the duplicate into the row that's already there (it scored higher).
     let k = out[i];
     if (specific(catOf(r)) > specific(catOf(k))) {
-      k = { ...r, score: k.score, poster: r.poster ?? k.poster, year: r.year ?? k.year, imdb: k.imdb ?? r.imdb, alt: [...(r.alt ?? []), k.title, ...(k.alt ?? [])] };
+      k = { ...r, score: k.score, poster: r.poster ?? k.poster, year: r.year ?? k.year, mins: r.mins ?? k.mins, imdb: k.imdb ?? r.imdb, alt: [...(r.alt ?? []), k.title, ...(k.alt ?? [])] };
     } else {
-      k = { ...k, poster: k.poster ?? r.poster, year: k.year ?? r.year, imdb: k.imdb ?? r.imdb, sub: k.sub ?? r.sub, alt: [...(k.alt ?? []), r.title, ...(r.alt ?? [])] };
+      k = { ...k, poster: k.poster ?? r.poster, year: k.year ?? r.year, mins: k.mins ?? r.mins, imdb: k.imdb ?? r.imdb, sub: k.sub ?? r.sub, alt: [...(k.alt ?? []), r.title, ...(r.alt ?? [])] };
     }
     k.match = Math.max(out[i].match ?? 0, r.match ?? 0);
     out[i] = k;
@@ -778,6 +947,8 @@ export function splitTypeWord(q: string): { query: string; tab?: string } {
 export interface SearchOutcome {
   results: Result[];
   failed: string[];
+  /** Set when spelling recovery or shorthand expansion found better matches (e.g. "incpetion" -> "inception"). */
+  suggested?: string;
 }
 
 const cache = new Map<string, { at: number; out: SearchOutcome }>();
@@ -791,27 +962,37 @@ const EARLY_MS = 1600;
  * (only if there's something to show); the promise resolves with the full answer.
  */
 export async function search(q: string, signal: AbortSignal, onEarly?: (o: SearchOutcome) => void): Promise<SearchOutcome> {
-  const query = q.trim();
+  const raw = q.trim();
   signal.throwIfAborted();
-  if (!query) return { results: [], failed: [] };
-  if (isLink(query)) return { results: await resolveLink(query, signal), failed: [] };
-  const key = query.toLowerCase();
+  if (!raw) return { results: [], failed: [] };
+  if (isLink(raw)) return { results: await resolveLink(raw, signal), failed: [] };
+  const query = expandQuery(raw);
+  const expanded = norm(query) !== norm(raw) ? query : undefined;
+  const key = raw.toLowerCase();
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.out;
   const partialFailures: string[] = [];
+  let wikiSuggestion: string | undefined;
   const sources: [string, Promise<Result[]>][] = [
     ["IMDb", cinemeta(query, "movie", signal)],
     ["IMDb", cinemeta(query, "series", signal)],
     ["TVmaze", tvmaze(query, signal)],
     ["AniList", anilist(query, signal, () => partialFailures.push("Kitsu"))],
     ["Open Library", openLibrary(query, signal)],
-    ["Wikipedia", wikipedia(query, signal)],
+    [
+      "Wikipedia",
+      wikipedia(query, signal).then((w) => {
+        wikiSuggestion = w.suggestion;
+        return w.results;
+      }),
+    ],
   ];
   const lists: (Result[] | undefined)[] = sources.map(() => undefined);
   const errs: boolean[] = sources.map(() => false);
   const outcome = (): SearchOutcome => ({
     results: combine(lists.filter((l): l is Result[] => !!l)),
     failed: [...new Set([...partialFailures, ...sources.filter((_, i) => errs[i]).map(([n]) => n)])],
+    ...(expanded ? { suggested: expanded } : {}),
   });
   let due = false;
   let remaining = sources.length;
@@ -840,7 +1021,32 @@ export async function search(q: string, signal: AbortSignal, onEarly?: (o: Searc
     clearTimeout(early);
   }
   if (signal.aborted) throw new DOMException("aborted", "AbortError");
-  const out = outcome();
+  let out = outcome();
+
+  // Smart spelling & spacing recovery (e.g. "spiderman" -> "spider man", "incpetion" -> "inception"):
+  // Uses Wikipedia's free suggestion from the request we already made, adding zero latency to normal searches.
+  const sug = wikiSuggestion && norm(wikiSuggestion) !== norm(query) ? wikiSuggestion : undefined;
+  const strongCount = out.results.filter((r) => (r.match ?? 0) >= 44).length;
+  const spacingVariant = !!sug && compact(sug) === compact(query);
+  if (sug && (strongCount < 3 || spacingVariant)) {
+    const extra = await Promise.allSettled([
+      cinemeta(sug, "movie", signal),
+      cinemeta(sug, "series", signal),
+      tvmaze(sug, signal),
+      // Only re-query AniList on a true typo (spacing variants rarely need it and AniList has strict rate limits).
+      ...(spacingVariant ? [] : [anilist(sug, signal, () => {})]),
+    ]);
+    if (signal.aborted) throw new DOMException("aborted", "AbortError");
+    const recovered = extra.flatMap((r) => (r.status === "fulfilled" ? r.value : []));
+    if (recovered.length) {
+      out = {
+        results: combine([...lists.filter((l): l is Result[] => !!l), recovered]),
+        failed: out.failed,
+        ...(!spacingVariant ? { suggested: sug } : expanded ? { suggested: expanded } : {}),
+      };
+    }
+  }
+
   // Only remember complete answers, so a flaky source gets another try.
   if (!out.failed.length) {
     cache.set(key, { at: Date.now(), out });

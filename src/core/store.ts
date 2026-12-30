@@ -152,6 +152,7 @@ export type Modal =
   | { type: "shortcuts" }
   | { type: "reset"; pub?: string; done?: { tag: string; removed: number } }
   | { type: "helper" }
+  | { type: "safety" }
   /** The picker: a strip of posters that stops on `win`. The same seed gives friends the same spin. */
   | { type: "reel"; ids: string[]; win: string; seed: number; shelf: Shelf; all?: string[]; by?: string }
   | { type: "recap" };
@@ -170,6 +171,7 @@ export interface AppState {
   order: string[];
   views: Record<string, RoomView>;
   synced: Record<string, boolean>;
+  unsynced: Record<string, boolean>;
   active: string | null;
   channel: Channel;
   peopleTab: "members" | "stats" | "tiers";
@@ -204,6 +206,7 @@ const initial: AppState = {
   order: [],
   views: {},
   synced: {},
+  unsynced: {},
   active: null,
   channel: "next",
   peopleTab: "members",

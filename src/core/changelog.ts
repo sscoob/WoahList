@@ -1,6 +1,15 @@
 // Newest first. The first note of the current version shows in the "Updated" toast.
 export const CHANGELOG: { version: string; date: string; notes: string[] }[] = [
   {
+    version: "1.7.0",
+    date: "2026-12-30",
+    notes: [
+      "Data safety & backups: automatic IndexedDB safety vault with local restore points, one-click Back up to all servers now, removed-title recovery, full all-lists JSON backup, and JSON import now restores your own ratings and hot takes too.",
+      "Exact Watchlist movie hours: see real cumulative hours across Next Up, Watching, Not Watched, Finished, Not finished, and Total — fetched directly from IMDb/AniList runtimes with exact minute math (never guessed).",
+      "Smarter, more forgiving search: typing “spiderman”, “spider man”, “ironman”, “schindlers list”, “dune 2021”, “lotr”, or typos like “interstelar” now finds the exact right movies right at the top.",
+    ],
+  },
+  {
     version: "1.6.0",
     date: "2026-12-28",
     notes: [

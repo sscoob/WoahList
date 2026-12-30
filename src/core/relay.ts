@@ -58,6 +58,25 @@ export async function publish(ev: Event): Promise<boolean> {
   }
 }
 
+/** Publishes to every connected relay and counts how many acknowledged storing the event. */
+export async function publishCount(ev: Event): Promise<{ acks: number; total: number }> {
+  const active = ev.kind === KIND_DOC ? [...new Set([...ready, ...connectedRelays()])] : RELAYS;
+  const urls = active.length ? active : RELAYS;
+  const results = await Promise.allSettled(getPool().publish(urls, ev, { maxWait: 6000 }));
+  const acks = results.filter((r) => r.status === "fulfilled").length;
+  return { acks, total: RELAYS.length };
+}
+
+function connectedRelays(): string[] {
+  if (!pool) return [];
+  const out: string[] = [];
+  for (const [url, ok] of pool.listConnectionStatus()) {
+    const norm = url.endsWith("/") ? url.slice(0, -1) : url;
+    if (ok && RELAYS.includes(norm)) out.push(norm);
+  }
+  return out;
+}
+
 const ready = new Set<string>();
 /** Live subscription for every watchlist tag at once. Stored docs arrive first, then live updates. */
 export function subscribe(tags: string[], onEvent: (ev: Event) => void, onEose?: () => void, have?: (id: string) => boolean): () => void {

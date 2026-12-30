@@ -5,6 +5,7 @@ import { addBucketItem, addResults, freshResults, getRoom, go } from "../core/en
 import { BUCKET_CATS, BUCKET_CAT_LABEL, CAT_LABEL, STATUSES, SHELF_LABEL, SHELF_STATUS_INFO, shelfOf, catOf, splitCat, type BucketCat, type Status } from "../core/model";
 import { safeUrl } from "../core/crdt";
 import { TABS, detailLine, idFor, isLink, norm, sameWork, search, splitTypeWord, tabOf, type Result } from "../core/search";
+import { formatHours } from "../core/runtime";
 import { sfx } from "../core/sfx";
 import { BucketIcon, DlgHead, KindIcon, Poster, cx, navigateChoices, tip } from "./common";
 
@@ -229,6 +230,7 @@ function MediaAddDialog({ initialQuery, onSwitchBucket }: { initialQuery?: strin
   const [q, setQ] = useState(initialQuery ?? "");
   const [results, setResults] = useState<Result[]>([]);
   const [failed, setFailed] = useState<string[]>([]);
+  const [suggested, setSuggested] = useState<string | undefined>(undefined);
   const [loading, setLoading] = useState(false);
   const [searched, setSearched] = useState("");
   const [tab, setTab] = useState("all");
@@ -257,6 +259,7 @@ function MediaAddDialog({ initialQuery, onSwitchBucket }: { initialQuery?: strin
     if (!query) {
       setResults([]);
       setFailed([]);
+      setSuggested(undefined);
       setLoading(false);
       setSearched("");
       return;
@@ -265,6 +268,7 @@ function MediaAddDialog({ initialQuery, onSwitchBucket }: { initialQuery?: strin
     setLoading(true);
     setResults([]);
     setFailed([]);
+    setSuggested(undefined);
     setSearched("");
     shownEarly.current = false;
     touched.current = false;
@@ -295,6 +299,7 @@ function MediaAddDialog({ initialQuery, onSwitchBucket }: { initialQuery?: strin
             });
           }
           setFailed(out.failed);
+          setSuggested(out.suggested);
           setSearched(q.trim());
           if (!touched.current) setCursor(0);
         } catch {
@@ -508,6 +513,11 @@ function MediaAddDialog({ initialQuery, onSwitchBucket }: { initialQuery?: strin
             ))}
           </div>
         )}
+        {!loading && suggested && results.length > 0 && (
+          <p class="add-suggest">
+            Showing matches for <b>“{suggested}”</b>
+          </p>
+        )}
         {!loading && tab !== "all" && results.length > 0 && !filtered.length && (
           <p class="add-none">
             No {tabInfo?.label.toLowerCase() ?? "matches"} for “{parsed.query}”.{" "}
@@ -548,7 +558,7 @@ function MediaAddDialog({ initialQuery, onSwitchBucket }: { initialQuery?: strin
                 </div>
                 <div class="res-sub">
                   <KindIcon kind={catOf(r)} size={12} />
-                  <span>{isCustom ? `${CAT_LABEL[catOf(r)]} · add it as typed` : detailLine(r)}</span>
+                  <span>{isCustom ? `${CAT_LABEL[catOf(r)]} · add it as typed` : [detailLine(r), r.mins ? formatHours(r.mins) : null].filter(Boolean).join(" · ")}</span>
                 </div>
               </div>
               {isIn ? <span class="pill">In list</span> : !isCustom && <span class="res-src">{r.source}</span>}

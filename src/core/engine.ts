@@ -3,7 +3,7 @@ import { generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import { hex, unhex, importKey, sealJson, openJson, hash36, randomBytes } from "./crypto";
 import { decodeCode, decodeTransfer, encodeCode, encodeTransfer, newSecret, roomKeys } from "./invite";
 import { computeNextOrder, deriveView, putWinner, sanitizeRegs, cleanValue, shelfItems, type RoomView, type Item } from "./crdt";
-import { shelfOf, type BucketCat } from "./model";
+import { isMovieItem, shelfOf, type BucketCat } from "./model";
 import type { Helper, ItemBase, Meta, ProgressVal, Regs, Status, Winner, Member } from "./model";
 import * as relay from "./relay";
 import { cleanMove, moveD, openMove, rankMoves, sealMove, type Guest, type Move } from "./move";
@@ -11,7 +11,9 @@ import type { Event } from "./relay";
 import { app, toast, isOnline, isBoardChannel, TOGETHER, type Channel, type Me, type Settings, type Presence } from "./store";
 import { sameWork } from "./match";
 import type { Result } from "./search";
-import { missingFrom, type ImportPlan } from "./import";
+import { missingFrom, type ImportPlan, type PersonalEntry } from "./import";
+import { fetchRuntimeByKey, runtimeKey } from "./runtime";
+import { deleteSnapshots, maybeSaveSnapshot, recoverStorageFromVault, requestPersistence, vaultDelete, vaultPut, type RoomSnapshot } from "./vault";
 import { activeParty, countdownText, isPartyActive, type PartyPing } from "./party";
 import { sfx } from "./sfx";
 import { applyCalm, applyTheme, watchSystemTheme } from "./theme";
@@ -40,6 +42,7 @@ function save(key: string, value: unknown) {
   try {
     const raw = JSON.stringify(value);
     localStorage.setItem(key, raw);
+    void vaultPut(key, raw);
     return raw;
   } catch {
     if (!quotaWarned) {
@@ -50,6 +53,16 @@ function save(key: string, value: unknown) {
       });
     }
   }
+}
+
+function setDirty(tag: string, dirty: boolean) {
+  if (!!app.get().unsynced[tag] === dirty) return;
+  app.set((s) => {
+    const unsynced = { ...s.unsynced };
+    if (dirty) unsynced[tag] = true;
+    else delete unsynced[tag];
+    return { unsynced };
+  });
 }
 
 // ---------- rooms ----------
@@ -215,6 +228,15 @@ function persistRoom(rt: Rt) {
     if (raw && raw !== rt.saved) mergeStored(rt, JSON.parse(raw));
   } catch { /* Continue with the in-memory copy when storage is unavailable. */ }
   rt.saved = save(key, rt.data);
+  if (rt.view.items.length > 0) {
+    let ratings = 0;
+    for (const it of rt.view.items) ratings += Object.keys(it.ratings).length;
+    void maybeSaveSnapshot(
+      rt.data.tag,
+      { name: rt.view.meta?.name ?? "Watchlist", items: rt.view.items.length, ratings },
+      rt.data,
+    );
+  }
 }
 
 function saveRoomList(change: { add?: string; remove?: string } = {}) {
@@ -263,8 +285,9 @@ async function openRoom(code: string, data?: RoomData | null): Promise<Rt | null
 }
 
 // ---------- clock + writes ----------
+const MAX_CLOCK = 9.9e12;
 function nextT(rt: Rt) {
-  lastT = Math.max(Date.now(), rt.view.maxT + 1, lastT + 1);
+  lastT = Math.min(MAX_CLOCK, Math.max(Date.now(), rt.view.maxT + 1, lastT + 1));
   return lastT;
 }
 
@@ -280,6 +303,7 @@ function write(tag: string, entries: [string, unknown][]) {
   for (const { key, value } of regs) rt.data.mine[key] = { v: value, t: nextT(rt) };
   rt.revision++;
   rt.data.dirty = true;
+  setDirty(tag, true);
   publishView(tag, regs.map((r) => r.key));
   // Right after the change is on screen, not before it: saving a big list takes a moment.
   scheduleSave(rt, 60);
@@ -368,6 +392,7 @@ async function doFlush(rt: Rt) {
     } else allOk = false;
   }
   rt.data.dirty = !allOk || revision !== rt.revision;
+  setDirty(tag, rt.data.dirty);
   scheduleSave(rt);
   if (rt.data.dirty) scheduleFlush(rt, allOk ? 500 : 15_000);
 }
@@ -531,6 +556,8 @@ function swapRoom(from: Rt, to: Rt, ev: Event) {
   } catch {
     /* ignore */
   }
+  void vaultDelete(LS.room(old));
+  void deleteSnapshots(old);
   applyRoomOrder(app.get().order);
   save(LS.read, app.get().lastRead);
   resubscribe();
@@ -960,6 +987,8 @@ export function cancelParty(tag: string) {
 let unwatchTheme: (() => void) | null = null;
 
 export async function boot() {
+  const recovered = await recoverStorageFromVault();
+  void requestPersistence();
   const settings = load<Partial<Settings>>(LS.settings);
   if (settings) app.set((s) => ({ settings: { ...s.settings, ...settings } }));
   applyTheme(app.get().settings.theme ?? "dark");
@@ -992,10 +1021,16 @@ export async function boot() {
     }
   }
   const views: Record<string, RoomView> = {};
-  for (const tag of order) views[tag] = rooms.get(tag)!.view;
+  const unsynced: Record<string, boolean> = {};
+  for (const tag of order) {
+    const rt = rooms.get(tag)!;
+    views[tag] = rt.view;
+    if (rt.data.dirty) unsynced[tag] = true;
+  }
 
   const pendingJoin = readJoinFromHash();
-  app.set({ me, order, views, boot: me ? "ready" : "onboard", pendingJoin: me ? null : pendingJoin });
+  app.set({ me, order, views, unsynced, boot: me ? "ready" : "onboard", pendingJoin: me ? null : pendingJoin });
+  if (recovered) toast("Recovered your profile and lists from this device's safety vault.", { kind: "ok", ms: 7000 });
   routeFromHash();
   if (!app.get().active && order.length) go(order[0], "next");
   if (me && pendingJoin) app.set({ modal: { type: "join", code: pendingJoin } });
@@ -1128,6 +1163,7 @@ function applyRoomOrder(order: string[]) {
     watching: s.watching && keep.has(s.watching.tag) ? s.watching : null,
     presence: remaining(s.presence),
     synced: remaining(s.synced),
+    unsynced: remaining(s.unsynced),
     party: remaining(s.party),
     partyReady: remaining(s.partyReady),
     moved: remaining(s.moved),
@@ -1278,6 +1314,8 @@ export async function leaveRoom(tag: string) {
   } catch {
     /* ignore */
   }
+  void vaultDelete(LS.room(tag));
+  void deleteSnapshots(tag);
   applyRoomOrder(app.get().order.filter((t) => t !== tag));
   save(LS.read, app.get().lastRead);
   saveRoomList({ remove: rt.data.code });
@@ -1308,25 +1346,169 @@ export function codeOf(tag: string) {
   return rooms.get(tag)?.data.code ?? "";
 }
 
+// ---------- data safety & backup ----------
+/** Forces pending writes out, rebroadcasts every signed event to all connected relays, and saves a local vault snapshot. */
+export async function backupNow(tag: string): Promise<{ ok: boolean; relays: number; total: number; events: number }> {
+  const rt = rooms.get(tag);
+  const total = relay.RELAYS.length;
+  if (!rt || !me) return { ok: false, relays: 0, total, events: 0 };
+  const online = typeof navigator === "undefined" || navigator.onLine !== false;
+  if (online) {
+    // Respect the loaded gate so two devices on the same profile never clobber each other.
+    const deadline = Date.now() + 13_000;
+    while ((!rt.loaded || rt.pending.size > 0) && rooms.get(tag) === rt && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    if (rooms.get(tag) !== rt) return { ok: false, relays: 0, total, events: 0 };
+    // Drain any in-flight flush and queued flushAgain so every recent change is signed into parts.
+    for (let tries = 0; tries < 4 && rooms.get(tag) === rt; tries++) {
+      if (rt.flushing) {
+        await rt.flushing.catch(() => {});
+      } else if (rt.data.dirty && rt.loaded && !rt.pending.size) {
+        await flush(rt).catch(() => {});
+      } else {
+        break;
+      }
+      if (!rt.data.dirty && !rt.flushing && !rt.flushAgain) break;
+      await new Promise((r) => setTimeout(r, 150));
+    }
+  }
+  if (rooms.get(tag) !== rt) return { ok: false, relays: 0, total, events: 0 };
+  persistRoom(rt);
+  let ratings = 0;
+  for (const it of rt.view.items) ratings += Object.keys(it.ratings).length;
+  await maybeSaveSnapshot(
+    tag,
+    { name: rt.view.meta?.name ?? "Watchlist", items: rt.view.items.length, ratings },
+    rt.data,
+    true,
+  );
+  const parts = Object.values(rt.data.parts);
+  if (!parts.length) return { ok: !rt.data.dirty, relays: relay.relayStatus().connected, total, events: 0 };
+  let minAcks = Infinity;
+  for (const p of parts) {
+    if (rooms.get(tag) !== rt) return { ok: false, relays: 0, total, events: 0 };
+    const { acks } = await relay.publishCount(p.ev);
+    if (acks < minAcks) minAcks = acks;
+  }
+  const relays = Number.isFinite(minAcks) ? minAcks : 0;
+  if (relays > 0) {
+    rt.data.lastRebroadcast = Date.now();
+    scheduleSave(rt);
+  }
+  return { ok: relays > 0 && !rt.data.dirty, relays, total, events: parts.length };
+}
+
+/** Merges missing or accidentally removed titles (and your own missing ratings/takes) back from a local vault snapshot. */
+export function restoreSnapshot(tag: string, snap: RoomSnapshot): { restored: number; ratings: number } {
+  const rt = rooms.get(tag);
+  const live = getRoom(tag);
+  if (!rt || !live || !me || !snap?.data || typeof snap.data !== "object") return { restored: 0, ratings: 0 };
+  const raw = snap.data as Partial<RoomData>;
+  const win = new Map<string, Winner>();
+  for (const p of Object.values(raw.parts ?? {})) {
+    if (!p?.regs || typeof p.pub !== "string") continue;
+    for (const [k, r] of Object.entries(sanitizeRegs(p.regs, p.pub))) putWinner(win, k, r.v, r.t, p.pub);
+  }
+  for (const [k, r] of Object.entries(sanitizeRegs(raw.mine ?? {}, me.pub, Infinity))) putWinner(win, k, r.v, r.t, me.pub);
+  const old = deriveView(win);
+  const entries: [string, unknown][] = [];
+  const removedIds = new Set(live.removed.map((r) => r.id));
+  let restored = 0;
+  let ratings = 0;
+  const now = Date.now();
+  let q = Math.max(now, live.byStatus.next.at(-1)?.status.q ?? 0);
+
+  for (const item of old.items) {
+    if (removedIds.has(item.id)) {
+      entries.push(["d:" + item.id, false]);
+      restored++;
+      continue;
+    }
+    const existing = live.byId.get(item.id) ?? live.items.find((x) => sameWork(x, item));
+    if (!existing) {
+      const id = item.id;
+      const base: ItemBase = {
+        title: item.title,
+        kind: item.kind,
+        by: me.pub,
+        at: item.at,
+        ...(item.fmt ? { fmt: item.fmt } : {}),
+        ...(item.bucket ? { bucket: true } : {}),
+        ...(item.bucket && item.bcat ? { bcat: item.bcat } : {}),
+        ...(item.year ? { year: item.year } : {}),
+        ...(item.mins ? { mins: item.mins } : {}),
+        ...(item.poster ? { poster: item.poster } : {}),
+        ...(item.url ? { url: item.url } : {}),
+        ...(item.sub ? { sub: item.sub } : {}),
+        ...(item.src ? { src: item.src } : {}),
+      };
+      entries.push(["i:" + id, base], ["s:" + id, { st: item.status.st, at: item.status.at, q: item.status.st === "next" ? ++q : item.status.q }]);
+      if (item.progress) entries.push(["p:" + id, item.progress]);
+      if (item.tags.length) entries.push(["t:" + id, item.tags]);
+      if (item.ratings[me.pub] !== undefined) {
+        entries.push([`r:${id}:${me.pub}`, item.ratings[me.pub]]);
+        ratings++;
+      }
+      if (item.takes[me.pub]?.text) entries.push([`n:${id}:${me.pub}`, item.takes[me.pub].text]);
+      restored++;
+    } else {
+      if (item.ratings[me.pub] !== undefined && existing.ratings[me.pub] === undefined) {
+        entries.push([`r:${existing.id}:${me.pub}`, item.ratings[me.pub]]);
+        ratings++;
+      }
+      if (item.takes[me.pub]?.text && !existing.takes[me.pub]?.text) {
+        entries.push([`n:${existing.id}:${me.pub}`, item.takes[me.pub].text]);
+      }
+    }
+  }
+  if (entries.length) write(tag, entries);
+  return { restored, ratings };
+}
+
 // ---------- items ----------
-export function importBackup(tag: string, preview: ImportPlan) {
+export function importBackup(tag: string, preview: ImportPlan, personal?: PersonalEntry[]) {
   const rt = rooms.get(tag);
   if (!rt || !me) throw new Error("Open the list again to import your backup.");
-  const { items, sites } = missingFrom(getRoom(tag)!, preview);
+  const live = getRoom(tag)!;
+  const { items, sites } = missingFrom(live, preview);
+  const personalById = new Map((personal ?? []).map((p) => [p.sourceId, p]));
   const entries: [string, unknown][] = [];
   const now = Date.now();
   let q = Math.max(now, rt.view.byStatus.next.at(-1)?.status.q ?? 0);
+  let ratings = 0;
+  const importedSourceIds = new Set<string>();
   // Fresh keys keep old removals, ratings and edits separate, even while offline.
-  for (const [i, { id: _sourceId, status, progress, tags, ...fields }] of items.entries()) {
+  for (const [i, { id: sourceId, status, progress, tags, ...fields }] of items.entries()) {
     const id = "c" + hex(randomBytes(8));
     const at = now - i;
     entries.push(["i:" + id, { ...fields, by: me.pub, at }], ["s:" + id, { st: status, at, q: ++q }]);
     if (progress) entries.push(["p:" + id, progress]);
     if (tags.length) entries.push(["t:" + id, tags]);
+    const mine = personalById.get(sourceId);
+    if (mine) {
+      importedSourceIds.add(sourceId);
+      if (mine.rating !== undefined) {
+        entries.push([`r:${id}:${me.pub}`, mine.rating]);
+        ratings++;
+      }
+      if (mine.take) entries.push([`n:${id}:${me.pub}`, mine.take]);
+    }
+  }
+  // Restore your missing own ratings/takes onto items already in the list without overwriting existing ones.
+  for (const p of personal ?? []) {
+    if (importedSourceIds.has(p.sourceId)) continue;
+    const match = live.byId.get(p.sourceId) ?? live.items.find((it) => sameWork(it, p.fields));
+    if (!match) continue;
+    if (p.rating !== undefined && match.ratings[me.pub] === undefined) {
+      entries.push([`r:${match.id}:${me.pub}`, p.rating]);
+      ratings++;
+    }
+    if (p.take && !match.takes[me.pub]?.text) entries.push([`n:${match.id}:${me.pub}`, p.take]);
   }
   for (const site of sites) entries.push(["l:s" + hex(randomBytes(8)), site]);
   if (entries.length) write(tag, entries);
-  return { titles: items.length, sites: sites.length };
+  return personal ? { titles: items.length, sites: sites.length, ratings } : { titles: items.length, sites: sites.length };
 }
 
 // Dragging to the end can put the last position ahead of the clock.
@@ -1342,18 +1524,34 @@ export function addResults(tag: string, results: Result[], st: Status): number {
   const entries: [string, unknown][] = [];
   const accepted = freshResults(getRoom(tag)!, results);
   const q = appendPosition(tag, st, now);
+  const needRuntime: { id: string; key: string }[] = [];
   accepted.forEach((r, i) => {
     const base: ItemBase = { title: r.title, kind: r.kind, by: me!.pub, at: now + i };
     if (r.kind === "book" && r.fmt) base.fmt = r.fmt;
     if (r.year) base.year = r.year;
+    if (r.mins) base.mins = r.mins;
     if (r.poster) base.poster = r.poster;
     if (r.url) base.url = r.url;
     if (r.sub) base.sub = r.sub;
     base.src = r.src;
     entries.push(["i:" + r.id, base], ["s:" + r.id, { st, at: now + i, q: q + i }]);
     if (rt.data.mine["d:" + r.id] || Object.values(rt.data.parts).some((p) => p.regs["d:" + r.id])) entries.push(["d:" + r.id, false]);
+    if (!base.mins && isMovieItem(base)) {
+      const key = runtimeKey(base);
+      if (key) needRuntime.push({ id: r.id, key });
+    }
   });
   if (entries.length) write(tag, entries);
+  // Silently save exact IMDb/AniList runtime onto newly added movies in real browser sessions.
+  if (needRuntime.length && typeof document !== "undefined" && typeof (document as unknown as { createElement?: unknown }).createElement === "function") {
+    for (const { id, key } of needRuntime) {
+      void fetchRuntimeByKey(key).then((mins) => {
+        if (!mins || !rooms.has(tag)) return;
+        const cur = getRoom(tag)?.byId.get(id);
+        if (cur && cur.mins === undefined && isMovieItem(cur)) editItem(tag, cur, { mins });
+      });
+    }
+  }
   return accepted.length;
 }
 
@@ -1399,7 +1597,7 @@ export function addBucketItem(
   return id;
 }
 
-export function editItem(tag: string, item: Item, patch: Partial<Pick<ItemBase, "title" | "url" | "kind" | "fmt" | "bcat" | "sub" | "year" | "poster">>) {
+export function editItem(tag: string, item: Item, patch: Partial<Pick<ItemBase, "title" | "url" | "kind" | "fmt" | "bcat" | "sub" | "year" | "poster" | "mins">>) {
   const base: ItemBase = {
     title: item.title,
     kind: item.kind,
@@ -1409,6 +1607,7 @@ export function editItem(tag: string, item: Item, patch: Partial<Pick<ItemBase, 
     ...(item.bucket ? { bucket: true } : {}),
     ...(item.bucket && item.bcat ? { bcat: item.bcat } : {}),
     ...(item.year ? { year: item.year } : {}),
+    ...(item.mins ? { mins: item.mins } : {}),
     ...(item.poster ? { poster: item.poster } : {}),
     ...(item.url ? { url: item.url } : {}),
     ...(item.sub ? { sub: item.sub } : {}),
@@ -1418,6 +1617,7 @@ export function editItem(tag: string, item: Item, patch: Partial<Pick<ItemBase, 
   if (!base.url) delete base.url;
   if (!base.sub) delete base.sub;
   if (!base.year) delete base.year;
+  if (!base.mins || base.bucket) delete base.mins;
   if (!base.poster) delete base.poster;
   if (!base.fmt || base.kind !== "book") delete base.fmt;
   if (!base.bucket) delete base.bcat;
@@ -1448,6 +1648,7 @@ export function copyItemToRoom(fromTag: string, toTag: string, itemId: string, s
     ...(item.bucket ? { bucket: true } : {}),
     ...(item.bucket && item.bcat ? { bcat: item.bcat } : {}),
     ...(item.year ? { year: item.year } : {}),
+    ...(item.mins ? { mins: item.mins } : {}),
     ...(item.poster ? { poster: item.poster } : {}),
     ...(item.url ? { url: item.url } : {}),
     ...(item.sub ? { sub: item.sub } : {}),

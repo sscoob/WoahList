@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { Check, Copy, Download, Keyboard, KeyRound, Monitor, Moon, Share, Smartphone, Sun, Upload } from "lucide-preact";
+import { Check, Copy, Download, Keyboard, KeyRound, Monitor, Moon, Share, ShieldCheck, Smartphone, Sun, Upload } from "lucide-preact";
 import { app, closeModal, toast, useApp, type Modal } from "../core/store";
 import type { ThemePref } from "../core/theme";
 import {
@@ -22,7 +22,7 @@ import { safeUrl } from "../core/crdt";
 import { prettyHost } from "../core/match";
 import { CHANGELOG } from "../core/changelog";
 import { exportRoomJson, exportRoomMarkdown } from "../core/export";
-import { planImport, type ImportPlan } from "../core/import";
+import { extractPersonalBackup, planImport, type ImportPlan, type PersonalEntry } from "../core/import";
 import { VERSION, applyUpdate } from "../core/update";
 import { sfx } from "../core/sfx";
 import { Avatar, ColorRow, centerOf, copyText, DlgHead, cx, isStandalone, revealFrom } from "./common";
@@ -35,6 +35,7 @@ import { RecapStory } from "./Recap";
 import { canPromptInstall, promptInstall } from "./install";
 import { GoLiveDialog } from "./Stream";
 import { HelperDialog, ResetDialog } from "./ListTools";
+import { SafetyDialog } from "./SafetyDialog";
 
 /** What is inside the open dialog. The frame around it is ModalHost. */
 export function DialogBody({ m }: { m: Modal }) {
@@ -75,6 +76,8 @@ export function DialogBody({ m }: { m: Modal }) {
       return <ResetDialog pub={m.pub} done={m.done} />;
     case "helper":
       return <HelperDialog />;
+    case "safety":
+      return <SafetyDialog />;
   }
 }
 
@@ -245,11 +248,11 @@ function Invite() {
 // ---------------- list settings ----------------
 const counted = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-function ImportJson({ tag }: { tag: string }) {
+export function ImportJson({ tag }: { tag: string }) {
   const picker = useRef<HTMLInputElement>(null);
   const busy = useRef(false);
   const [reading, setReading] = useState(false);
-  const [plan, setPlan] = useState<ImportPlan | null>(null);
+  const [plan, setPlan] = useState<{ base: ImportPlan; personal: PersonalEntry[] } | null>(null);
   const [error, setError] = useState("");
   const preview = async (file: File) => {
     if (busy.current) return;
@@ -259,8 +262,13 @@ function ImportJson({ tag }: { tag: string }) {
     setError("");
     try {
       const text = await file.text();
-      const view = app.get().views[tag];
-      if (view) setPlan(planImport(text, view));
+      const s = app.get();
+      const view = s.views[tag];
+      if (view) {
+        const base = planImport(text, view);
+        const personal = s.me ? extractPersonalBackup(text, s.me) : [];
+        setPlan({ base, personal });
+      }
     } catch (err) {
       setError(err instanceof Error && !(err instanceof DOMException) ? err.message : "Couldn't read that file. Try another backup.");
     } finally {
@@ -272,9 +280,14 @@ function ImportJson({ tag }: { tag: string }) {
     if (busy.current || !plan) return;
     busy.current = true;
     try {
-      const { titles, sites } = importBackup(tag, plan);
-      const added = [titles && counted(titles, "title"), sites && counted(sites, "site")].filter(Boolean);
-      toast(added.length ? `Imported ${added.join(" and ")}` : "Everything is already here.", { kind: "ok" });
+      const res = importBackup(tag, plan.base, plan.personal);
+      const ratings = "ratings" in res ? res.ratings : 0;
+      const added = [
+        res.titles && counted(res.titles, "title"),
+        ratings && counted(ratings, "rating"),
+        res.sites && counted(res.sites, "site"),
+      ].filter(Boolean);
+      toast(added.length ? `Imported ${added.join(", ")}` : "Everything is already here.", { kind: "ok" });
       sfx.success();
       setPlan(null);
     } catch {
@@ -283,6 +296,7 @@ function ImportJson({ tag }: { tag: string }) {
       busy.current = false;
     }
   };
+  const ratingCount = plan ? plan.personal.filter((p) => p.rating !== undefined).length : 0;
   return (
     <>
       <input ref={picker} hidden type="file" accept=".json,application/json" onChange={(e) => {
@@ -296,11 +310,15 @@ function ImportJson({ tag }: { tag: string }) {
       {error && <small role="alert">{error}</small>}
       {plan && (
         <div class="import-preview" role="status">
-          <b>Found {counted(plan.total, "title")} — {plan.items.length} new, {plan.total - plan.items.length} already here</b>
-          <small>{plan.sites.length > 0 && `Includes ${counted(plan.sites.length, "new site")}. `}Existing titles and ratings stay as they are.</small>
-          {(plan.items.length > 0 || plan.sites.length > 0) && (
+          <b>Found {counted(plan.base.total, "title")} — {plan.base.items.length} new, {plan.base.total - plan.base.items.length} already here</b>
+          <small>
+            {plan.base.sites.length > 0 && `Includes ${counted(plan.base.sites.length, "new site")}. `}
+            {ratingCount > 0 && `Includes ${counted(ratingCount, "of your ratings")}. `}
+            Existing titles and ratings stay as they are.
+          </small>
+          {(plan.base.items.length > 0 || plan.base.sites.length > 0 || ratingCount > 0) && (
             <button type="button" class="btn btn--primary btn--sm" onClick={confirm}>
-              Import {plan.items.length ? counted(plan.items.length, "title") : counted(plan.sites.length, "site")}
+              Import {plan.base.items.length ? counted(plan.base.items.length, "title") : ratingCount ? counted(ratingCount, "rating") : counted(plan.base.sites.length, "site")}
             </button>
           )}
         </div>
@@ -380,6 +398,15 @@ function ListSettings() {
             </div>
           </div>
         )}
+        <div class="set-row">
+          <div>
+            <b>Data safety &amp; backups</b>
+            <small>Check server sync, device vault, and restore points</small>
+          </div>
+          <button type="button" class="btn btn--ghost btn--sm" onClick={() => app.set({ modal: { type: "safety" } })}>
+            <ShieldCheck size={14} /> Open
+          </button>
+        </div>
         <div class="set-row">
           <div>
             <b>Reset invite link</b>
@@ -635,6 +662,15 @@ function SettingsDialog() {
             </button>
           </div>
         )}
+        <div class="set-row">
+          <div>
+            <b>Data safety &amp; backups</b>
+            <small>Sync health, device vault, restore removed titles</small>
+          </div>
+          <button class="btn btn--ghost btn--sm" onClick={() => app.set({ modal: { type: "safety" } })}>
+            <ShieldCheck size={15} /> Open
+          </button>
+        </div>
         <div class="set-row">
           <div>
             <b>Use on another device</b>
